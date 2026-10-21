@@ -7,4 +7,10 @@ import Combine
 final class TabBarState: ObservableObject {
     @Published var height: CGFloat = 0
     @Published var isHidden: Bool = false
+
+    /// Set once by MainTabView (it owns `selectedTab`/`homeDrawerDestination`) so any screen
+    /// nested arbitrarily deep in a pushed stack — My Orders, Order Details, Current Status, etc. —
+    /// can jump straight to the Home tab without threading a callback through every initializer.
+    /// Used by every "Book Service" button in the My Orders flow.
+    var goHome: () -> Void = {}
 }

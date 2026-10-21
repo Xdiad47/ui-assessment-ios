@@ -6,12 +6,11 @@ import SwiftUI
 // photo, then a white search card (destination search, popular destination chips, the two document
 // dropdowns, Continue), then a trust strip.
 //
-// Continue has no next screen designed yet, so it shows the coming-soon toast used for every other
-// unbuilt destination in this app.
+// Nothing is selected by default. Continue stays disabled until a country is chosen, then opens
+// AttestationDocumentDetailsView with the chosen document, need and country.
 //
 // The search field and the popular destination chips drive the same selectedCountry, and the field
-// shows that country's name once one is selected. Figma's sample shows the field as an empty
-// placeholder while UAE is highlighted in the chips — here the two always agree instead.
+// shows that country's name once one is selected.
 
 private struct PopularDestination: Identifiable {
     let label: String
@@ -28,21 +27,55 @@ private let popularDestinations: [PopularDestination] = [
     PopularDestination(label: "Australia", isoCode: "AU")
 ]
 
-// Only the values shown in the Figma frame — the full option lists aren't in the design yet.
-private let attestationNeedOptions = ["Educational Certificate"]
-private let attestationDocumentOptions = ["Degree Certificate"]
+// Figma nodes 7844:9159/9210/9176/9193 — same 4 options in every one of the "WHAT DO YOU NEED?"
+// dropdowns regardless of which need is currently selected. The second option reads "Personal
+// Certificate" in that dropdown's own Figma node, but all 6 of the Personal document-details screens
+// (Birth/Marriage/Death/Medical/Police Clearance/Migration Certificate, see
+// AttestationDocumentDetailsView.swift) show "Citizen Certificate" in their own context banner.
+// Renamed to match the 6 consistently-confirmed detail screens over the single dropdown reading.
+private let attestationNeedOptions = [
+    "Educational Certificate", "Citizen Certificate", "Commercial Document", "Legal Document"
+]
+
+// Figma nodes 7844:9227/9273/9245/9259 — "SELECT DOCUMENT"'s own options depend on the chosen need.
+// Each dropdown's own trigger value ("Degree Certificate", "Commercial Invoice") is the document
+// that's actually selected on the landing screen / shown in the details screen's banner, but was
+// missing from its own Educational/Commercial option list in Figma — almost certainly a mockup gap,
+// since the Legal and Personal lists do each include their own trigger value — so both are added
+// back as each list's first entry rather than left unreachable. "Birth Certificates" and "Marraige
+// Certificate" are corrected to singular/standard spelling (Figma's own apparent typos). "Authorised
+// Letter" (British spelling, from this dropdown's own Figma node) was later renamed to "Authorized
+// Letter" (American) to match its own document-details screen, which spells it that way throughout —
+// same reasoning as the Personal Certificate/Citizen Certificate rename above.
+private let attestationDocumentOptionsByNeed: [String: [String]] = [
+    "Educational Certificate": [
+        "Degree Certificate", "Diploma Certificate", "10th Certificate", "12th Certificate",
+        "Marksheet/Transcript", "Bonafide Certificate", "Migration Certificate"
+    ],
+    "Citizen Certificate": [
+        "Birth Certificate", "Marriage Certificate", "Death Certificate", "Medical Certificate",
+        "Police Clearance Certificate", "Migration Certificate"
+    ],
+    "Commercial Document": [
+        "Commercial Invoice", "Certificate of Origin", "Company Document", "Power of Attorney",
+        "Authorized Letter"
+    ],
+    "Legal Document": [
+        "Affidavit", "Power of Attorney", "Agreement", "Court / Legal Document"
+    ]
+]
 
 struct AttestationInitialView: View {
     @Environment(\.presentationMode) private var presentationMode
     @EnvironmentObject private var tabBarState: TabBarState
 
-    @State private var selectedCountry: CountryInfo? = countries.first { $0.isoCode == "AE" }
+    @State private var selectedCountry: CountryInfo?
     @State private var selectedNeed: String = attestationNeedOptions[0]
-    @State private var selectedDocument: String = attestationDocumentOptions[0]
+    @State private var selectedDocument: String = attestationDocumentOptionsByNeed[attestationNeedOptions[0]]?.first ?? ""
     @State private var showCountryPicker = false
     @State private var showNeedPicker = false
     @State private var showDocumentPicker = false
-    @State private var showComingSoonToast = false
+    @State private var navigateToDetails = false
 
     private let brandRed = Color(red: 1, green: 0, blue: 0)
     private let darkCard = Color(red: 0.10, green: 0.11, blue: 0.11)
@@ -67,50 +100,75 @@ struct AttestationInitialView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                if showComingSoonToast {
-                    VStack {
-                        Spacer()
-                        ToastView(icon: "hourglass", message: "Coming soon! We're working hard to bring this to you.")
-                            .padding(.bottom, 24)
-                    }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                NavigationLink(
+                    destination: detailsDestination,
+                    isActive: $navigateToDetails
+                ) {
+                    EmptyView()
                 }
+                .hidden()
             }
             .background(backgroundLayer)
             .ignoresSafeArea(.container, edges: .vertical)
-            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showComingSoonToast)
         }
         .navigationBarHidden(true)
         .sheet(isPresented: $showCountryPicker) {
-            PickerSheetView(
-                title: "Choose Country",
-                items: countries,
-                displayText: { $0.name },
-                isSearchable: true,
-                onSelect: { selectedCountry = $0 }
-            )
+            CountrySearchSheet { selectedCountry = $0 }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showNeedPicker) {
             PickerSheetView(
                 title: "What Do You Need?",
                 items: attestationNeedOptions.map { IdentifiableString(value: $0) },
                 displayText: { $0.value },
-                onSelect: { selectedNeed = $0.value }
+                onSelect: { newNeed in
+                    selectedNeed = newNeed.value
+                    // The document list is keyed by need, so switching needs resets the document
+                    // to that need's own first option rather than leaving a stale, mismatched value
+                    // selected (e.g. "Degree Certificate" staying picked after switching to Legal).
+                    if let firstDocument = attestationDocumentOptionsByNeed[newNeed.value]?.first {
+                        selectedDocument = firstDocument
+                    }
+                }
             )
         }
         .sheet(isPresented: $showDocumentPicker) {
             PickerSheetView(
                 title: "Select Document",
-                items: attestationDocumentOptions.map { IdentifiableString(value: $0) },
+                items: currentDocumentOptions.map { IdentifiableString(value: $0) },
                 displayText: { $0.value },
                 onSelect: { selectedDocument = $0.value }
             )
         }
     }
 
-    private func showComingSoon() {
-        showComingSoonToast = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { showComingSoonToast = false }
+    private var currentDocumentOptions: [String] {
+        attestationDocumentOptionsByNeed[selectedNeed] ?? []
+    }
+
+    private var selectedCountryLabel: String? {
+        guard let selectedCountry else { return nil }
+        return popularDestinations.first { $0.isoCode == selectedCountry.isoCode }?.label ?? selectedCountry.name
+    }
+
+    private func continueTapped() {
+        guard selectedCountry != nil else { return }
+        navigateToDetails = true
+    }
+
+    @ViewBuilder
+    private var detailsDestination: some View {
+        if let countryLabel = selectedCountryLabel {
+            AttestationDocumentDetailsView(
+                documentName: selectedDocument,
+                needName: selectedNeed,
+                countryLabel: countryLabel
+            )
+            .environmentObject(tabBarState)
+        } else {
+            EmptyView()
+        }
     }
 
     // MARK: - Background
@@ -136,10 +194,20 @@ struct AttestationInitialView: View {
     // MARK: - Header
 
     private func header(safeAreaTop: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            darkCard.frame(height: safeAreaTop)
+        ZStack(alignment: .top) {
+            Rectangle()
+                .fill(strokeColor)
+                .frame(maxWidth: .infinity)
+                .frame(height: safeAreaTop + 62)
+                .clipShape(RoundedCorner(radius: 20, corners: [.bottomLeft, .bottomRight]))
+                .padding(.horizontal, 1)
 
-            HStack(spacing: 6) {
+            Color(red: 0.10, green: 0.11, blue: 0.11)
+                .frame(maxWidth: .infinity)
+                .frame(height: safeAreaTop + 60)
+                .clipShape(RoundedCorner(radius: 20, corners: [.bottomLeft, .bottomRight]))
+
+            HStack(spacing: 12) {
                 Button(action: { presentationMode.wrappedValue.dismiss() }) {
                     Image("back_arrow")
                         .resizable()
@@ -147,18 +215,20 @@ struct AttestationInitialView: View {
                         .frame(width: 24, height: 24)
                 }
 
-                Text("Back")
-                    .font(Font.custom("PlusJakartaSans-Bold", size: 18))
-                    .tracking(-0.45)
+                Text("Attestation")
+                    .font(Font.custom("PlusJakartaSans-ExtraBold", size: 18))
                     .foregroundColor(.white)
 
                 Spacer()
+
+                Image(systemName: "bell")
+                    .font(.system(size: 18))
+                    .foregroundColor(.white)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 20)
             .frame(height: 60)
+            .padding(.top, safeAreaTop)
         }
-        .background(darkCard)
-        .clipShape(RoundedCorner(radius: 20, corners: [.bottomLeft, .bottomRight]))
     }
 
     // MARK: - Content
@@ -267,7 +337,7 @@ struct AttestationInitialView: View {
             selectedCountry = countries.first { $0.isoCode == destination.isoCode }
         }) {
             HStack(spacing: 4) {
-                Text(flag(for: destination.isoCode))
+                Text(CountryInfo.flagEmoji(forISOCode: destination.isoCode))
                     .font(Font.custom("Inter", size: 12))
                 Text(destination.label)
                     .font(Font.custom("PlusJakartaSans-SemiBold", size: 12))
@@ -317,23 +387,16 @@ struct AttestationInitialView: View {
     }
 
     private var continueButton: some View {
-        Button(action: showComingSoon) {
+        Button(action: continueTapped) {
             Text("Continue →")
                 .font(Font.custom("PlusJakartaSans-Bold", size: 14))
                 .foregroundColor(.white)
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
-                .background(brandRed)
+                .background(brandRed.opacity(selectedCountry == nil ? 0.45 : 1))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
-    }
-
-    private func flag(for isoCode: String) -> String {
-        isoCode.uppercased().unicodeScalars
-            .compactMap { UnicodeScalar(127397 + $0.value) }
-            .map { String(Character($0)) }
-            .joined()
     }
 
     // MARK: - Trust strip

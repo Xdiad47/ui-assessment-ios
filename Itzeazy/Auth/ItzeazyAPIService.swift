@@ -104,6 +104,91 @@ final class ItzeazyAPIService {
         }
     }
 
+    /// multipart/form-data POST — needed for endpoints that accept a file alongside plain fields
+    /// (e.g. raising a ticket with an optional attachment). The typed `post<Req: Encodable>` above
+    /// can't express this (Encodable only knows how to produce JSON), so this builds the multipart
+    /// body by hand, following the same request/response logging and error-handling shape as every
+    /// other method on this service.
+    func postMultipart<Res: Decodable>(
+        endpoint: String,
+        fields: [String: String],
+        fileField: String? = nil,
+        fileData: Data? = nil,
+        fileName: String? = nil,
+        mimeType: String? = nil,
+        token: String? = nil
+    ) async throws -> Res {
+        let urlString = AppEnvironment.current.baseURL + endpoint
+        guard let url = URL(string: urlString) else {
+            throw ItzeazyAPIError.invalidURL
+        }
+
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "accept")
+
+        if let token {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+
+        var body = Data()
+        for (key, value) in fields {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"\(key)\"\r\n\r\n".data(using: .utf8)!)
+            body.append("\(value)\r\n".data(using: .utf8)!)
+        }
+        if let fileField, let fileData, let fileName {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"\(fileField)\"; filename=\"\(fileName)\"\r\n".data(using: .utf8)!)
+            body.append("Content-Type: \(mimeType ?? "application/octet-stream")\r\n\r\n".data(using: .utf8)!)
+            body.append(fileData)
+            body.append("\r\n".data(using: .utf8)!)
+        }
+        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+        request.httpBody = body
+
+        logger.debug("➡️ POST (multipart) \(urlString)")
+        logger.debug("   Fields: \(fields.keys.joined(separator: ", "))\(fileField != nil ? " + file" : "")")
+        if token != nil {
+            logger.debug("   Auth: Bearer token attached")
+        }
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            logger.error("❌ Network error [\(endpoint)]: \(error.localizedDescription)")
+            throw ItzeazyAPIError.networkError(error)
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw ItzeazyAPIError.networkError(URLError(.badServerResponse))
+        }
+
+        let rawBody = String(data: data, encoding: .utf8) ?? "<non-UTF8 body>"
+        if (200...299).contains(http.statusCode) {
+            logger.debug("✅ \(http.statusCode) [\(endpoint)]")
+            logger.debug("   Response: \(rawBody)")
+        } else {
+            logger.error("❌ \(http.statusCode) [\(endpoint)]")
+            logger.error("   Response: \(rawBody)")
+        }
+
+        guard (200...299).contains(http.statusCode) else {
+            try throwHTTPError(statusCode: http.statusCode, data: data, isAuthenticatedRequest: token != nil)
+        }
+
+        do {
+            return try JSONDecoder().decode(Res.self, from: data)
+        } catch let decodeError {
+            logger.error("❌ Decode error [\(endpoint)]: \(decodeError)")
+            throw ItzeazyAPIError.decodingError
+        }
+    }
+
     func put<Req: Encodable, Res: Decodable>(
         endpoint: String,
         body: Req,

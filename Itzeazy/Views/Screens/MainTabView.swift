@@ -190,6 +190,8 @@ struct MainTabView: View {
             switch destination {
             case .myOrders:
                 MyOrdersView(onBackToHome: { homeDrawerDestination = nil })
+                    .environmentObject(tabBarState)
+                    .environmentObject(userSession)
             case .overview:
                 OverviewView(onBackToHome: { homeDrawerDestination = nil })
             case .videoTutorials:
@@ -222,6 +224,12 @@ struct MainTabView: View {
             selectedTab = .home
             homeNavID = UUID()
             userSession.didDeleteAccount = false
+        }
+        .onAppear {
+            tabBarState.goHome = {
+                selectedTab = .home
+                homeDrawerDestination = nil
+            }
         }
         .ignoresSafeArea(.container, edges: .bottom)
     }

@@ -1,62 +1,38 @@
 import SwiftUI
 
 // MARK: - MyOrdersView
+// Figma: "My Orders" (node 8190:2594, file VCIzJueKf3MF0lXiV8nvGP) — the main order list, reached
+// from the bottom tab bar's "My Orders" tab, Profile's "My Orders" row, and the hamburger drawer.
 //
-// This screen used to render a static/mock order list (kept below, commented
-// out, for reference). It now reuses the app's shared CitizenServicesWebView
-// (the same WebView used for RTO/Passport/Visa/etc.) to show the user's real
-// orders, loaded via the generate-web-login-token flow (WebLoginViewModel)
-// with redirect path "/profile/allorders".
+// Previously a thin wrapper around the live itzeazy.in orders page, loaded through a signed SSO
+// WebView (CitizenServicesWebView + WebLoginViewModel) — replaced with a native screen backed by
+// mock data, now backed by the real Orders List API (GET /orders?page=&limit=) via
+// OrdersListViewModel / OrdersAPIService. Paginated: scrolling near the bottom of the list loads
+// the next page; pulling down re-fetches page 1.
+//
+// `onBackToHome` keeps its original meaning/signature from the WebView version: when this screen is
+// shown as a MainTabView tab or a hamburger-drawer full-screen cover, tapping back switches back to
+// Home rather than literally popping a navigation stack (there often isn't one to pop). When pushed
+// from Profile via NavigationLink, onBackToHome is nil and the back chevron falls back to a normal
+// dismiss().
+//
+// "Book Service" is different: it always jumps straight to the Home tab via `tabBarState.goHome`
+// (set once by MainTabView), regardless of how this screen — or any screen pushed from it, arbitrarily
+// deep — was reached. That one shared property lets every "Book Service" button in the My Orders flow
+// land on Home without threading a callback through every initializer in the push chain.
 struct MyOrdersView: View {
     var onBackToHome: (() -> Void)? = nil
+
     @Environment(\.presentationMode) private var presentationMode
-    @StateObject private var webLoginVM = WebLoginViewModel()
+    @EnvironmentObject private var tabBarState: TabBarState
+    @EnvironmentObject private var userSession: UserSessionViewModel
+    @StateObject private var viewModel = OrdersListViewModel()
 
-    private let ordersURL = "https://itzeazy.in/profile/allorders"
-
-    var body: some View {
-        ZStack {
-            // .vertical only — an all-edges ignoresSafeArea on a ZStack sizing child expands
-            // horizontally past the window in iPad's compatibility mode and drags the whole
-            // screen (and MainTabView's tab bar) off the right edge. See HomeView.swift.
-            Color(red: 0.10, green: 0.11, blue: 0.11).ignoresSafeArea(edges: .vertical)
-
-            if let url = webLoginVM.generatedURL {
-                CitizenServicesWebView(
-                    url: url,
-                    title: "My Orders",
-                    onBack: goBack,
-                    showGovDisclaimer: true,
-                    disclaimerServiceKey: "my_orders"
-                )
-            } else {
-                VStack(spacing: 16) {
-                    ProgressView()
-                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                        .scaleEffect(1.4)
-                    Text("Loading…")
-                        .font(.subheadline)
-                        .foregroundColor(.white)
-                }
-            }
-        }
-        .navigationBarHidden(true)
-        .onAppear(perform: loadOrders)
-        .alert("Something went wrong", isPresented: Binding(
-            get: { webLoginVM.errorMessage != nil },
-            set: { if !$0 { webLoginVM.errorMessage = nil } }
-        )) {
-            Button("Retry") { loadOrders() }
-            Button("Cancel", role: .cancel) { goBack() }
-        } message: {
-            Text(webLoginVM.errorMessage ?? "")
-        }
-    }
-
-    private func loadOrders() {
-        guard webLoginVM.generatedURL == nil, !webLoginVM.isLoading else { return }
-        webLoginVM.generateToken(urlString: ordersURL, title: "My Orders")
-    }
+    private let pageFill = Color(red: 0.96, green: 0.96, blue: 0.96)
+    private let strokeColor = Color(red: 0.72, green: 0.72, blue: 0.72)
+    private let darkText = Color(red: 0.10, green: 0.11, blue: 0.11)
+    private let mutedText = Color(red: 0.420, green: 0.447, blue: 0.502)
+    private let brandRed = Color.red
 
     private func goBack() {
         if let onBackToHome {
@@ -65,238 +41,223 @@ struct MyOrdersView: View {
             presentationMode.wrappedValue.dismiss()
         }
     }
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .top) {
+                pageFill.ignoresSafeArea()
+
+                VStack(spacing: 0) {
+                    OrdersFlowHeader(title: "My Orders", safeAreaTop: proxy.safeAreaInsets.top, onBack: goBack)
+
+                    ScrollView(showsIndicators: false) {
+                        content
+                    }
+                    .refreshable { await viewModel.refresh() }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .ignoresSafeArea(.container, edges: .vertical)
+        }
+        .navigationBarHidden(true)
+        .onAppear {
+            if viewModel.orders.isEmpty { viewModel.loadFirstPage() }
+        }
+    }
+
+    private var content: some View {
+        VStack(spacing: 16) {
+            OrdersWelcomeBar(name: ordersWelcomeName(userSession), onBookService: { tabBarState.goHome() })
+
+            allOrdersLabel
+
+            if viewModel.isLoading && viewModel.orders.isEmpty {
+                loadingState
+            } else if let errorMessage = viewModel.errorMessage, viewModel.orders.isEmpty {
+                errorState(errorMessage)
+            } else if viewModel.orders.isEmpty {
+                emptyState
+            } else {
+                ForEach(viewModel.orders) { order in
+                    NavigationLink(
+                        destination: OrderDetailsView(order: order)
+                            .environmentObject(tabBarState)
+                            .environmentObject(userSession)
+                    ) {
+                        orderCard(order)
+                    }
+                    .buttonStyle(.plain)
+                    .onAppear { viewModel.loadNextPageIfNeeded(currentItem: order) }
+                }
+
+                if viewModel.isLoadingMore {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, max(24, tabBarState.height + 16))
+        .frame(maxWidth: 500)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var loadingState: some View {
+        ProgressView()
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 60)
+    }
+
+    private func errorState(_ message: String) -> some View {
+        VStack(spacing: 12) {
+            Text(message)
+                .font(Font.custom("Inter", size: 14))
+                .foregroundColor(mutedText)
+                .multilineTextAlignment(.center)
+
+            Button(action: { viewModel.loadFirstPage() }) {
+                Text("Retry")
+                    .font(Font.custom("Inter-Bold", size: 14))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 10)
+                    .background(brandRed)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 40)
+    }
+
+    private var emptyState: some View {
+        Text("No orders yet.")
+            .font(Font.custom("Inter", size: 14))
+            .foregroundColor(mutedText)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 40)
+    }
+
+    private var allOrdersLabel: some View {
+        Text("All Orders")
+            .font(Font.custom("PlusJakartaSans-Bold", size: 16))
+            .foregroundColor(darkText)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .background(Color.white)
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(strokeColor, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func orderCard(_ order: OrderSummary) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                orderThumbnail(order)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(order.displayServiceName)
+                        .font(Font.custom("Inter-Bold", size: 18))
+                        .foregroundColor(darkText)
+
+                    (
+                        Text("Order ID : ")
+                            .font(Font.custom("Inter", size: 14))
+                        + Text(order.orderId)
+                            .font(Font.custom("Inter-Bold", size: 14))
+                    )
+                    .foregroundColor(darkText)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                orderInfoRow(label: "Order Status", value: order.status.label)
+                orderInfoRow(label: "Order Placed", value: order.placedAtDate.map(Self.cardDateFormatter.string(from:)) ?? order.placedAt)
+                orderInfoRow(label: "Total Price", value: "₹\(order.totalPrice ?? 0)")
+            }
+
+            HStack(spacing: 8) {
+                Text("Get Order Details")
+                    .font(Font.custom("Inter-Bold", size: 13))
+                    .foregroundColor(.white)
+
+                Spacer(minLength: 0)
+
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(.white)
+            }
+            .padding(.horizontal, 14)
+            .frame(width: 169, height: 40)
+            .background(brandRed)
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+        .shadow(color: Color.black.opacity(0.08), radius: 4, x: 0, y: 0)
+    }
+
+    // The old mock had a hand-picked photo per order (Duplicate RC/Visa/Passport). The real API's
+    // `service_image_url` is null in every sample seen so far — when it's present this loads it
+    // remotely; when it's absent this falls back to the same generic service-icon treatment already
+    // used for the dark summary card on Order Details, rather than guessing a stock photo the
+    // backend never actually sent.
+    private func orderThumbnail(_ order: OrderSummary) -> some View {
+        Group {
+            if let urlString = order.serviceImageURL, let url = URL(string: urlString) {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image.resizable().scaledToFill()
+                    default:
+                        thumbnailPlaceholder
+                    }
+                }
+            } else {
+                thumbnailPlaceholder
+            }
+        }
+        .frame(width: 110, height: 71)
+        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+
+    private var thumbnailPlaceholder: some View {
+        Rectangle()
+            .fill(Color(red: 0.62, green: 0.62, blue: 0.62))
+            .overlay(
+                Image("order_file_icon")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 24, height: 24)
+            )
+    }
+
+    private func orderInfoRow(label: String, value: String) -> some View {
+        (
+            Text("\(label) : ")
+                .font(Font.custom("Inter", size: 13))
+            + Text(value)
+                .font(Font.custom("Inter-Bold", size: 13))
+        )
+        .foregroundColor(darkText)
+    }
+
+    private static let cardDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "d MMM, yyyy HH:mm:ss"
+        return formatter
+    }()
 }
 
 #Preview {
     NavigationView {
         MyOrdersView()
+            .environmentObject(TabBarState())
+            .environmentObject(UserSessionViewModel())
     }
 }
-
-// MARK: - Original static "My Orders" UI (superseded by the live WebView above)
-//
-// struct MyOrdersViewLegacy: View {
-//     var onBackToHome: (() -> Void)? = nil
-//     @Environment(\.presentationMode) private var presentationMode
-//     @StateObject private var viewModel = MyOrdersViewModel()
-//     @State private var naturalHeight: CGFloat = 0
-//
-//     private let backgroundColor = Color(red: 0.96, green: 0.96, blue: 0.96)
-//     private let strokeColor = Color(red: 0.72, green: 0.72, blue: 0.72)
-//
-//     var body: some View {
-//         GeometryReader { proxy in
-//             ZStack(alignment: .top) {
-//                 Color(red: 0.10, green: 0.11, blue: 0.11).ignoresSafeArea()
-//
-//                 ScrollView(.vertical, showsIndicators: false) {
-//                     VStack(spacing: 16) {
-//                         MyOrdersHeaderView(strokeColor: strokeColor) {
-//                             if let onBackToHome {
-//                                 onBackToHome()
-//                             } else {
-//                                 presentationMode.wrappedValue.dismiss()
-//                             }
-//                         }
-//
-//                         welcomeCard
-//                             .padding(.horizontal, 16)
-//
-//                         sectionHeaderCard
-//                             .padding(.horizontal, 16)
-//
-//                         VStack(spacing: 16) {
-//                             ForEach(viewModel.orders) { order in
-//                                 MyOrderCardView(order: order, strokeColor: strokeColor)
-//                             }
-//                         }
-//                         .padding(.horizontal, 16)
-//                         .padding(.bottom, 70)
-//                     }
-//                     .background(GeometryReader { geo in
-//                         Color.clear.preference(key: ContentHeightKey.self, value: geo.size.height)
-//                     })
-//                     .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .top)
-//                     .background(backgroundColor)
-//                 }
-//                 .scrollDisabled(naturalHeight <= proxy.size.height)
-//                 .onPreferenceChange(ContentHeightKey.self) { naturalHeight = $0 }
-//             }
-//         }
-//         .navigationBarHidden(true)
-//     }
-//
-//     private struct ContentHeightKey: PreferenceKey {
-//         static var defaultValue: CGFloat = 0
-//         static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-//             value = max(value, nextValue())
-//         }
-//     }
-//
-//     private var welcomeCard: some View {
-//         HStack {
-//             Text("Welcome, \(viewModel.welcomeName)")
-//                 .font(Font.custom("PlusJakartaSans-SemiBold", size: 16))
-//                 .foregroundColor(.white)
-//
-//             Spacer()
-//
-//             Button(action: {
-//                 // Book Service action
-//             }) {
-//                 HStack(spacing: 6) {
-//                     Image(systemName: "plus")
-//                         .font(.system(size: 11, weight: .bold))
-//                     Text("Book Service")
-//                         .font(Font.custom("PlusJakartaSans-Bold", size: 12))
-//                 }
-//                 .foregroundColor(.white)
-//                 .padding(.horizontal, 16)
-//                 .frame(height: 36)
-//                 .background(Color.red)
-//                 .clipShape(Capsule())
-//             }
-//         }
-//         .padding(.horizontal, 16)
-//         .frame(height: 58)
-//         .background(Color(red: 0.10, green: 0.11, blue: 0.11))
-//         .clipShape(RoundedRectangle(cornerRadius: 16))
-//         .shadow(color: Color.black.opacity(0.08), radius: 8, x: 0, y: 4)
-//     }
-//
-//     private var sectionHeaderCard: some View {
-//         HStack {
-//             Text(viewModel.sectionTitle)
-//                 .font(Font.custom("PlusJakartaSans-Bold", size: 16))
-//                 .foregroundColor(Color(red: 0.10, green: 0.11, blue: 0.11))
-//             Spacer()
-//         }
-//         .padding(.horizontal, 14)
-//         .frame(height: 46)
-//         .background(Color.white)
-//         .overlay(
-//             RoundedRectangle(cornerRadius: 10)
-//                 .stroke(strokeColor, lineWidth: 1)
-//         )
-//         .clipShape(RoundedRectangle(cornerRadius: 10))
-//     }
-// }
-//
-// private struct MyOrdersHeaderView: View {
-//     let strokeColor: Color
-//     let onBack: () -> Void
-//
-//     var body: some View {
-//         ZStack(alignment: .top) {
-//             Rectangle()
-//                 .fill(strokeColor)
-//                 .frame(maxWidth: .infinity)
-//                 .frame(height: 62)
-//                 .clipShape(RoundedCorner(radius: 20, corners: [.bottomLeft, .bottomRight]))
-//                 .padding(.horizontal, 1)
-//
-//             Color(red: 0.10, green: 0.11, blue: 0.11)
-//                 .frame(maxWidth: .infinity)
-//                 .frame(height: 60)
-//                 .clipShape(RoundedCorner(radius: 20, corners: [.bottomLeft, .bottomRight]))
-//
-//             HStack(spacing: 12) {
-//                 Button(action: onBack) {
-//                     Image(systemName: "arrow.left")
-//                         .font(.system(size: 16, weight: .semibold))
-//                         .foregroundColor(.white)
-//                         .frame(width: 28, height: 28)
-//                 }
-//
-//                 Text("My Orders")
-//                     .font(Font.custom("PlusJakartaSans-Bold", size: 18))
-//                     .foregroundColor(.white)
-//
-//                 Spacer()
-//             }
-//             .padding(.horizontal, 16)
-//             .frame(height: 60)
-//         }
-//     }
-// }
-//
-// private struct MyOrderCardView: View {
-//     let order: OrderItem
-//     let strokeColor: Color
-//
-//     var body: some View {
-//         VStack(spacing: 0) {
-//             HStack(alignment: .top, spacing: 16) {
-//                 ZStack {
-//                     RoundedRectangle(cornerRadius: 18)
-//                         .fill(Color(red: 0.95, green: 0.96, blue: 0.96))
-//                         .frame(width: 64, height: 64)
-//
-//                     Image(systemName: order.iconName)
-//                         .font(.system(size: 24, weight: .semibold))
-//                         .foregroundColor(.red)
-//                 }
-//
-//                 VStack(alignment: .leading, spacing: 8) {
-//                     HStack(alignment: .firstTextBaseline) {
-//                         Text(order.serviceName)
-//                             .font(Font.custom("PlusJakartaSans-Bold", size: 18))
-//                             .foregroundColor(Color(red: 0.10, green: 0.11, blue: 0.11))
-//
-//                         Spacer()
-//
-//                         Text(order.amountText)
-//                             .font(Font.custom("PlusJakartaSans-ExtraBold", size: 18))
-//                             .foregroundColor(.red)
-//                     }
-//
-//                     Text("Order ID: \(order.orderId)")
-//                         .font(Font.custom("Inter", size: 12))
-//                         .foregroundColor(Color(red: 0.37, green: 0.37, blue: 0.37))
-//
-//                     HStack(spacing: 8) {
-//                         Circle()
-//                             .fill(Color.red)
-//                             .frame(width: 8, height: 8)
-//
-//                         Text(order.statusText)
-//                             .font(Font.custom("Inter", size: 14).weight(.semibold))
-//                             .foregroundColor(Color(red: 0.10, green: 0.11, blue: 0.11))
-//                     }
-//
-//                     Text(order.placedOnText)
-//                         .font(Font.custom("Inter", size: 11))
-//                         .foregroundColor(Color(red: 0.37, green: 0.37, blue: 0.37))
-//                 }
-//             }
-//             .padding(16)
-//
-//             Button(action: {
-//                 // Get order details action
-//             }) {
-//                 HStack {
-//                     Text("Get Order Details")
-//                         .font(Font.custom("PlusJakartaSans-Bold", size: 14))
-//                         .foregroundColor(.white)
-//
-//                     Spacer()
-//
-//                     Image(systemName: "arrow.right")
-//                         .font(.system(size: 18, weight: .medium))
-//                         .foregroundColor(.white)
-//                 }
-//                 .padding(.horizontal, 20)
-//                 .frame(height: 52)
-//                 .background(Color.red)
-//             }
-//             .buttonStyle(PlainButtonStyle())
-//         }
-//         .background(Color.white)
-//         .overlay(
-//             RoundedRectangle(cornerRadius: 16)
-//                 .stroke(strokeColor, lineWidth: 1)
-//         )
-//         .clipShape(RoundedRectangle(cornerRadius: 16))
-//         .shadow(color: Color.black.opacity(0.03), radius: 10, x: 0, y: 4)
-//     }
-// }
