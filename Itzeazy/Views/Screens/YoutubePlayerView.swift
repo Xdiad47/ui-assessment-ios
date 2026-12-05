@@ -9,6 +9,8 @@ struct YoutubePlayerView: View {
 
     @Environment(\.presentationMode) private var presentationMode
     @EnvironmentObject private var tabBarState: TabBarState
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @StateObject private var ratingViewModel = VideoRatingViewModel()
 
     private var videoId: String? { extractYouTubeVideoId(from: videoURL) }
 
@@ -28,6 +30,32 @@ struct YoutubePlayerView: View {
                     Spacer()
                 }
             }
+        }
+        // Like / dislike: bottom-right, a little above the bottom edge. Portrait only — it is hidden
+        // in landscape and while YouTube's own fullscreen player is up, so it never covers the controls.
+        .overlay(alignment: .bottomTrailing) {
+            if videoId != nil && verticalSizeClass != .compact {
+                VideoRatingBar(
+                    rating: ratingViewModel.rating,
+                    likeCount: ratingViewModel.likeCount,
+                    isBusy: ratingViewModel.isBusy,
+                    onLike: ratingViewModel.likeTapped,
+                    onDislike: ratingViewModel.dislikeTapped
+                )
+                .padding(.trailing, 16)
+                .padding(.bottom, 140)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let message = ratingViewModel.toastMessage {
+                ToastView(icon: "exclamationmark.circle", message: message)
+                    .padding(.bottom, 24)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: ratingViewModel.toastMessage)
+        .task(id: videoId) {
+            if let videoId { await ratingViewModel.loadVideo(videoId) }
         }
         .navigationBarHidden(true)
         .preferredColorScheme(.dark)

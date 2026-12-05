@@ -5,17 +5,22 @@ import SwiftUI
 // the order's full stage list with per-stage action buttons, now backed by GET /orders/{id}/status
 // (OrderStatusViewModel) instead of a hardcoded 13-step mock — the stage list, which stage is
 // "current", each stage's button label, and whether that button is actually tappable right now
-// (`action.enabled`) all come straight from the API. None of the stage actions (Pay Now/Upload/
-// Schedule/etc.) have a real destination designed, so a tap on an *enabled* one shows the same
-// coming-soon toast used elsewhere in this app; a disabled action renders as plain text, not a
-// button, so it doesn't imply it's tappable.
+// (`action.enabled`) all come straight from the API. An enabled "pay" action starts the payment flow;
+// document upload, pickup and delivery address actions open their own screens (OrderStepTarget); any
+// other shows the coming-soon toast. A disabled action renders as plain text, not a button, so it
+// doesn't imply it's tappable.
 struct OrderCurrentStatusView: View {
     let order: OrderSummary
 
     @Environment(\.presentationMode) private var presentationMode
     @EnvironmentObject private var tabBarState: TabBarState
     @StateObject private var viewModel = OrderStatusViewModel()
+    @ObservedObject private var paymentFlow = PaymentFlowController.shared
+    @State private var seenPaymentRevision = 0
     @State private var showComingSoonToast = false
+    @State private var step: OrderStepTarget = .notBuilt
+    @State private var showStep = false
+    @State private var stepMessage: String? = nil
 
     private let pageFill = Color(red: 0.961, green: 0.961, blue: 0.969)
     private let darkCard = Color(red: 0.10, green: 0.11, blue: 0.11)
@@ -60,8 +65,52 @@ struct OrderCurrentStatusView: View {
             .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showComingSoonToast)
         }
         .navigationBarHidden(true)
+        .dummyToast($stepMessage)
+        .background(
+            NavigationLink(destination: stepScreen, isActive: $showStep) { EmptyView() }
+                .hidden()
+        )
+        .onChange(of: showStep) { _, shown in
+            // Coming back from a step: the order may have moved on.
+            if !shown { viewModel.reload(orderId: order.orderId) }
+        }
         .onAppear {
             if viewModel.status == nil { viewModel.load(orderId: order.orderId) }
+        }
+        .onReceive(paymentFlow.$orderChange) { change in
+            guard let change, change.orderId == order.orderId, change.revision != seenPaymentRevision else { return }
+            seenPaymentRevision = change.revision
+            viewModel.reload(orderId: order.orderId)
+        }
+    }
+
+    @ViewBuilder
+    private var stepScreen: some View {
+        switch step {
+        case .uploadDocuments:
+            OrderUploadDocumentsView(orderId: order.orderId) { stepMessage = $0 }
+                .environmentObject(tabBarState)
+        case .pickup:
+            OrderAddressFormView(orderId: order.orderId, purpose: .pickup) { stepMessage = $0 }
+                .environmentObject(tabBarState)
+        case .deliveryAddress:
+            OrderAddressFormView(orderId: order.orderId, purpose: .delivery) { stepMessage = $0 }
+                .environmentObject(tabBarState)
+        case .pay, .notBuilt:
+            EmptyView()
+        }
+    }
+
+    private func open(_ target: OrderStepTarget) {
+        switch target {
+        case .pay:
+            // The backend decides which stage is due.
+            paymentFlow.pay(orderId: order.orderId, stage: nil)
+        case .notBuilt:
+            showComingSoon()
+        case .uploadDocuments, .pickup, .deliveryAddress:
+            step = target
+            showStep = true
         }
     }
 
@@ -202,7 +251,9 @@ struct OrderCurrentStatusView: View {
 
             if let action = stage.action {
                 if action.enabled {
-                    Button(action: showComingSoon) {
+                    Button(action: {
+                        open(OrderStepTarget(actionType: action.type, stageKey: stage.key))
+                    }) {
                         Text(action.label)
                             .font(Font.custom("Inter-Semi_Bold", size: 13))
                             .foregroundColor(isCurrent ? .white : inactivePillText)

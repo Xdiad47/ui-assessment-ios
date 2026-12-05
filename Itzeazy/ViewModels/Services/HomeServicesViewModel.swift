@@ -20,7 +20,13 @@ final class HomeServicesViewModel: ObservableObject {
     // Passport, Marriage Reg., Birth Cert., and Pan Card moved to native intro + detail
     // screens (see HomeServicesGridView.serviceCell) — no longer routed through this list.
     // IT Returns/Affidavit/POI-FRRO were removed from the Services grid entirely (matching
-    // Android's HomeRepository.getServices(), which no longer lists them) — no items currently
-    // route through this fallback, but it stays in place for any future WebView-backed service.
-    let webItems: [ServiceWebItem] = []
+    // Android's HomeRepository.getServices(), which no longer lists them). Driving Classes is a
+    // public browse-only page, so HomeServicesGridView.serviceCell opens it for guests too.
+    let webItems: [ServiceWebItem] = [
+        ServiceWebItem(
+            label: "Driving\nClasses",
+            icon:  "steering_wheel",
+            url:   "https://itzeazy.in/driving-school/"
+        )
+    ]
 }

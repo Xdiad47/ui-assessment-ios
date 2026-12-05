@@ -184,6 +184,9 @@ struct VideoTutorialsView: View {
                             Text(playlist.name)
                                 .font(Font.custom("PlusJakartaSans-Bold", size: 14))
                                 .foregroundColor(darkBg)
+                            if playlist.hasNewVideo {
+                                NewBadge()
+                            }
                         }
                         .padding(.horizontal, 16)
 
@@ -290,6 +293,11 @@ private struct PlaylistVideoCard: View {
                     .foregroundColor(.white.opacity(0.85))
             }
             .aspectRatio(1.6, contentMode: .fit)
+            .overlay(alignment: .topLeading) {
+                if video.isNew {
+                    NewBadge().padding(6)
+                }
+            }
 
             Text(video.title)
                 .font(Font.custom("PlusJakartaSans-SemiBold", size: 11))

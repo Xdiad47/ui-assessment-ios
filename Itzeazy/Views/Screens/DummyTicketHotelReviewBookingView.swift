@@ -10,19 +10,10 @@ import SwiftUI
 // (512x512 source, cropped to the card's aspect ratio via .scaledToFill()+.clipped(), matching
 // Figma's own cover-style crop) — not an SF Symbol placeholder, per the user's explicit request.
 //
-// Data honesty: Guest Information, Delivery Details' Service Method, and the Payment Summary's
-// night count all read live values already collected earlier in the flow (booking.passengerName/
-// emailAddress/phoneNumber, booking.deliveryMethod, booking.stayNights). The hotel's own
-// name/location/star-photo and the Base Fare/GST/Eco-Tourism Tax/Total amounts have no live
-// source anywhere in this flow (there's no "choose a hotel" or fare-calculation step), so — same
-// reasoning as DummyTicketRouteDetailsView's own fixed Base Fare/GST/Total — they're kept as
-// Figma's exact mock values rather than invented formulas. The one exception: the cancellation
-// note's cutoff date is computed as 2 days before booking.checkInDate rather than copying Figma's
-// literal "Oct 22, 2023" (a stale year that would visibly contradict every other date in this
-// flow, which are all in the app's actual current date range).
+// Every value shown is what the user entered, and prices come from the server. The cancellation
+// note's cutoff date is 2 days before the check-in date.
 //
-// Process Payment pushes the shared DummyTicketPaymentView — no Hotel-specific Payment design has
-// been provided yet.
+// "Process Payment" creates the order, which is then opened; the user pays from the order itself.
 
 struct DummyTicketHotelReviewBookingView: View {
     @Environment(\.presentationMode) private var presentationMode
@@ -36,13 +27,6 @@ struct DummyTicketHotelReviewBookingView: View {
     private let mutedGray = Color(red: 0.373, green: 0.369, blue: 0.369)
     private let labelGray = Color(red: 0.639, green: 0.639, blue: 0.639)
     private let rowFill = Color(red: 0.906, green: 0.910, blue: 0.914).opacity(0.3)
-
-    // Fixed placeholder amounts — no live fare engine exists for a "dummy ticket" (same reasoning
-    // as DummyTicketRouteDetailsView's/DummyTicketHotelRouteDetailsView's own Base Fare/GST/Total).
-    private let baseFare = "₹ 24,000.00"
-    private let gstAndConvenienceFee = "₹ 4,320.00"
-    private let ecoTourismTax = "₹ 450.00"
-    private let totalAmount = "₹28,770.00"
 
     private static let cancellationCutoffFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -73,17 +57,11 @@ struct DummyTicketHotelReviewBookingView: View {
                     .frame(maxHeight: .infinity)
                 }
 
-                NavigationLink(
-                    destination: DummyTicketPaymentView().environmentObject(booking),
-                    isActive: $booking.showPayment
-                ) {
-                    EmptyView()
-                }
-                .hidden()
             }
             .ignoresSafeArea(edges: .vertical)
         }
         .navigationBarHidden(true)
+        .dummyOrderOutcome()
     }
 
     // MARK: - Header (back row + 5-step progress)
@@ -181,6 +159,7 @@ struct DummyTicketHotelReviewBookingView: View {
             guestInformationCard
             deliveryDetailsCard
             paymentSummaryCard
+            if booking.pricing == nil { DummyLoadingNotice() }
             navigationButtons
         }
         .padding(.horizontal, 16)
@@ -214,7 +193,7 @@ struct DummyTicketHotelReviewBookingView: View {
                     Image(systemName: "star.fill")
                         .font(.system(size: 10))
                         .foregroundColor(darkText)
-                    Text("\(booking.hotelCategory.uppercased()) LUXURY")
+                    Text(booking.hotelCategory.uppercased())
                         .font(Font.custom("Inter-Bold", size: 11))
                         .foregroundColor(darkText)
                 }
@@ -226,7 +205,7 @@ struct DummyTicketHotelReviewBookingView: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("The Grand Heritage Residency")
+                Text("\(booking.hotelCategory) Hotel")
                     .font(Font.custom("PlusJakartaSans-Bold", size: 20))
                     .tracking(-0.5)
                     .foregroundColor(darkText)
@@ -235,7 +214,7 @@ struct DummyTicketHotelReviewBookingView: View {
                     Image(systemName: "mappin.circle.fill")
                         .font(.system(size: 12))
                         .foregroundColor(mutedGray)
-                    Text(booking.hotelCity.isEmpty ? "New Delhi, India" : "\(booking.hotelCity), India")
+                    Text(booking.hotelCity.isEmpty ? "—" : booking.hotelCity)
                         .font(Font.custom("Inter", size: 12).weight(.medium))
                         .foregroundColor(mutedGray)
                 }
@@ -417,16 +396,18 @@ struct DummyTicketHotelReviewBookingView: View {
                 .background(brandRed)
 
             VStack(spacing: 24) {
-                paymentRow(label: "Base Fare (\(booking.stayNights) Nights)", value: baseFare)
-                paymentRow(label: "GST & Convenience Fee", value: gstAndConvenienceFee)
-                paymentRow(label: "Eco-Tourism Tax", value: ecoTourismTax)
+                paymentRow(label: "Hotel Fare (x\(booking.roomsCount))", value: rupees(booking.quote?.hotelFare))
+                if let urgent = booking.quote?.urgentFee, urgent > 0 {
+                    paymentRow(label: "Urgent Processing", value: rupees(urgent))
+                }
+                paymentRow(label: "GST (\(booking.quote.map { "\($0.gstPercent)" } ?? "—")%)", value: rupees(booking.quote?.gst))
 
                 HStack(alignment: .lastTextBaseline) {
                     Text("Total")
                         .font(Font.custom("Inter-Bold", size: 18))
                         .foregroundColor(.white)
                     Spacer()
-                    Text(totalAmount)
+                    Text(rupees(booking.quote?.total))
                         .font(Font.custom("Inter-Bold", size: 24))
                         .foregroundColor(brandRed)
                 }
@@ -485,9 +466,9 @@ struct DummyTicketHotelReviewBookingView: View {
             }
             .buttonStyle(.plain)
 
-            Button(action: { booking.showPayment = true }) {
+            Button(action: { booking.placeOrder() }) {
                 HStack(spacing: 8) {
-                    Text("Process Payment")
+                    Text(booking.isSubmitting ? "Please wait…" : "Process Payment")
                         .font(Font.custom("Inter-Bold", size: 14))
                         .foregroundColor(.white)
                     Image(systemName: "arrow.right")
@@ -500,6 +481,7 @@ struct DummyTicketHotelReviewBookingView: View {
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)
+            .disabled(booking.isSubmitting)
         }
     }
 }

@@ -1,166 +1,172 @@
 import SwiftUI
 
-enum VehicleSearchType: String, CaseIterable {
-    case vehicle = "Vehicle"
-    case chassis = "Chassis"
-    case engine  = "Engine"
-
-    var inputLabel: String {
-        switch self {
-        case .vehicle: return "VEHICLE NO"
-        case .chassis: return "CHASSIS NO"
-        case .engine:  return "ENGINE NO"
-        }
-    }
-
-    var placeholder: String {
-        switch self {
-        case .vehicle: return "e.g. HR26DX3155"
-        case .chassis: return "e.g. MA1PB2HEXPM123456"
-        case .engine:  return "e.g. G13B12345"
-        }
-    }
-}
-
+/// The dark search panel on Vehicle Info. ULIP no longer allows a lookup by vehicle number, so the
+/// card is two stacked fields (Chassis No + Engine No) that are both required — no tabs.
 struct VehicleSearchCardView: View {
-    @Binding var vehicleNo: String
-    @Binding var searchType: VehicleSearchType
+    @Binding var chassisNo: String
+    @Binding var engineNo: String
     var onCheckStatus: (() -> Void)? = nil
     var onReset: (() -> Void)? = nil
     var isEmbedded: Bool = false
 
+    private enum Field { case chassis, engine }
+    @FocusState private var focusedField: Field?
+
+    // Figma's primary red.
+    private let brandRed = Color(red: 1.0, green: 0.0, blue: 0.0)
+
+    private var canSearch: Bool {
+        !chassisNo.trimmingCharacters(in: .whitespaces).isEmpty
+            && !engineNo.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
     var body: some View {
-        ZStack {
-            VStack(spacing: 20) {
+        VStack(spacing: 18) {
+            inputGroup(
+                label: "CHASSIS NO",
+                placeholder: "e.g. MBJTYKL1SP188136",
+                text: $chassisNo,
+                field: .chassis
+            )
 
-                // Title
-                Text("Check RTO Vehicle Information Detail")
-                    .font(Font.custom("Plus Jakarta Sans", size: 16).weight(.heavy))
-                    .foregroundColor(.white)
-                    .multilineTextAlignment(.center)
+            inputGroup(
+                label: "ENGINE NO",
+                placeholder: "e.g. 62242",
+                text: $engineNo,
+                field: .engine
+            )
 
-                // Tab selector — Vehicle / Chassis / Engine
-                HStack(spacing: 0) {
-                    ForEach(VehicleSearchType.allCases, id: \.self) { tab in
-                        Button(action: {
-                            searchType = tab
-                            vehicleNo  = ""
-                            onReset?()
-                        }) {
-                            VStack(spacing: 6) {
-                                Text(tab.rawValue)
-                                    .font(Font.custom("Inter", size: 14)
-                                        .weight(searchType == tab ? .bold : .regular))
-                                    .foregroundColor(searchType == tab
-                                        ? .white
-                                        : Color.white.opacity(0.45))
+            // Action buttons
+            HStack(spacing: 16) {
 
-                                Rectangle()
-                                    .fill(searchType == tab
-                                        ? Color(red: 0.93, green: 0.13, blue: 0.14)
-                                        : Color.white.opacity(0.15))
-                                    .frame(height: 2)
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                    }
+                Button(action: {
+                    focusedField = nil
+                    chassisNo = ""
+                    engineNo = ""
+                    onReset?()
+                }) {
+                    Text("Reset")
+                        .font(Font.custom("Inter", size: 12).weight(.semibold))
+                        .foregroundColor(Color(red: 0.10, green: 0.11, blue: 0.11))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 34)
                 }
+                .frame(width: 115.33)
+                .background(Color(red: 0.88, green: 0.89, blue: 0.89))
+                .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .inset(by: 0.5)
+                        .stroke(Color(red: 0.88, green: 0.89, blue: 0.89).opacity(0.30), lineWidth: 1)
+                )
 
-                VStack(spacing: 18) {
-
-                    // Input field — label and placeholder follow selected tab
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(searchType.inputLabel)
-                            .font(Font.custom("Inter", size: 12).weight(.semibold))
-                            .tracking(0.45)
-                            .foregroundColor(.white)
-
-                        ZStack(alignment: .leading) {
-                            if vehicleNo.isEmpty {
-                                Text(searchType.placeholder)
-                                    .font(Font.custom("Inter", size: 14))
-                                    .foregroundColor(Color(red: 0.42, green: 0.45, blue: 0.50))
-                                    .padding(.horizontal, 9)
-                            }
-                            TextField("", text: $vehicleNo)
-                                .font(Font.custom("Inter", size: 14))
-                                .foregroundColor(Color(red: 0.10, green: 0.11, blue: 0.11))
-                                .autocapitalization(.allCharacters)
-                                .disableAutocorrection(true)
-                                .padding(EdgeInsets(top: 13, leading: 9, bottom: 14, trailing: 16))
-                                .onChange(of: vehicleNo) { newValue in
-                                    let uppercased = newValue.uppercased()
-                                    if newValue != uppercased { vehicleNo = uppercased }
-                                }
-                        }
-                        .background(Color.white)
-                        .cornerRadius(12)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12)
-                                .inset(by: 0.5)
-                                .stroke(Color(red: 0.72, green: 0.72, blue: 0.72), lineWidth: 0.5)
-                        )
-                    }
-                    .frame(maxWidth: .infinity)
-
-                    // Action buttons
-                    HStack(spacing: 16) {
-
-                        Button(action: {
-                            vehicleNo = ""
-                            onReset?()
-                        }) {
-                            Text("Reset")
-                                .font(Font.custom("Inter", size: 12).weight(.semibold))
-                                .foregroundColor(Color(red: 0.10, green: 0.11, blue: 0.11))
-                                .padding(.vertical, 10)
-                                .padding(.horizontal, 24)
-                        }
-                        .background(Color(red: 0.88, green: 0.89, blue: 0.89))
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule()
-                                .inset(by: 0.5)
-                                .stroke(Color(red: 0.88, green: 0.89, blue: 0.89).opacity(0.30), lineWidth: 0.5)
-                        )
-
-                        Button(action: { onCheckStatus?() }) {
-                            Text("Check Status")
-                                .font(Font.custom("Inter", size: 12).weight(.bold))
-                                .foregroundColor(.white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                        }
-                        .background(
-                            vehicleNo.trimmingCharacters(in: .whitespaces).isEmpty
-                                ? Color(red: 0.93, green: 0.13, blue: 0.14).opacity(0.45)
-                                : Color(red: 0.93, green: 0.13, blue: 0.14)
-                        )
-                        .clipShape(Capsule())
-                        .shadow(
-                            color: Color(red: 0.93, green: 0.13, blue: 0.14).opacity(0.20),
-                            radius: 6, y: 4
-                        )
-                        .disabled(vehicleNo.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
+                Button(action: {
+                    focusedField = nil
+                    onCheckStatus?()
+                }) {
+                    Text("Check Status")
+                        .font(Font.custom("Inter", size: 12).weight(.semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 34)
                 }
+                .background(canSearch ? brandRed : brandRed.opacity(0.45))
+                .clipShape(Capsule())
+                .shadow(
+                    color: Color(red: 0.93, green: 0.13, blue: 0.14).opacity(0.20),
+                    radius: 6, y: 4
+                )
+                .disabled(!canSearch)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, isEmbedded ? 20 : 60)
-            .padding(.bottom, 32)
         }
+        .padding(.horizontal, 40)
+        .padding(.top, isEmbedded ? 16 : 60)
+        .padding(.bottom, 22)
         .frame(maxWidth: .infinity)
         .background(isEmbedded ? Color.clear : Color(red: 0.10, green: 0.11, blue: 0.11))
         .cornerRadius(isEmbedded ? 0 : 20)
         .padding(.horizontal, isEmbedded ? 0 : 16)
     }
+
+    // MARK: - Input group
+
+    private func inputGroup(
+        label: String,
+        placeholder: String,
+        text: Binding<String>,
+        field: Field
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label)
+                .font(Font.custom("Inter", size: 12).weight(.semibold))
+                .tracking(0.45)
+                .foregroundColor(.white)
+
+            ZStack(alignment: .leading) {
+                if text.wrappedValue.isEmpty {
+                    Text(placeholder)
+                        .font(Font.custom("Inter", size: 14))
+                        .foregroundColor(Color(red: 0.42, green: 0.45, blue: 0.50))
+                        .padding(.leading, 10)
+                }
+                TextField("", text: text)
+                    .font(Font.custom("Inter", size: 14))
+                    .foregroundColor(Color(red: 0.10, green: 0.11, blue: 0.11))
+                    .textInputAutocapitalization(.characters)
+                    .disableAutocorrection(true)
+                    .submitLabel(field == .chassis ? .next : .done)
+                    .focused($focusedField, equals: field)
+                    .onSubmit {
+                        if field == .chassis {
+                            focusedField = .engine
+                        } else {
+                            focusedField = nil
+                            if canSearch { onCheckStatus?() }
+                        }
+                    }
+                    .padding(.leading, 10)
+                    .padding(.trailing, 17)
+                    .onChange(of: text.wrappedValue) { newValue in
+                        let uppercased = newValue.uppercased()
+                        if newValue != uppercased { text.wrappedValue = uppercased }
+                    }
+            }
+            .frame(height: 46)
+            .background(Color.white)
+            .cornerRadius(12)
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .inset(by: 0.5)
+                    .stroke(Color(red: 0.72, green: 0.72, blue: 0.72), lineWidth: 1)
+            )
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+// MARK: - Previews
+
+/// Holds the two inputs as @State so typing works in the canvas, not just a frozen `.constant`.
+private struct VehicleSearchCardPreviewHost: View {
+    @State var chassisNo: String
+    @State var engineNo: String
+
+    var body: some View {
+        ZStack {
+            Color(red: 0.10, green: 0.11, blue: 0.11).edgesIgnoringSafeArea(.all)
+            VehicleSearchCardView(chassisNo: $chassisNo, engineNo: $engineNo)
+        }
+    }
 }
 
 struct VehicleSearchCardView_Previews: PreviewProvider {
     static var previews: some View {
-        ZStack {
-            Color(red: 0.10, green: 0.11, blue: 0.11).edgesIgnoringSafeArea(.all)
-            VehicleSearchCardView(vehicleNo: .constant(""), searchType: .constant(.vehicle))
+        Group {
+            VehicleSearchCardPreviewHost(chassisNo: "", engineNo: "")
+                .previewDisplayName("Empty — Check Status disabled")
+
+            VehicleSearchCardPreviewHost(chassisNo: "MBJTYKL1SP188136", engineNo: "62242")
+                .previewDisplayName("Filled — ready to search")
         }
         .previewLayout(.sizeThatFits)
         .padding(.vertical)

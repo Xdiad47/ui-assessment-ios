@@ -8,123 +8,58 @@ import CoreLocation
 struct HomeView: View {
     var onMenuTap: () -> Void = {}
 
-    // Coach mark proving RTO Services and Visa are browsable without signing
-    // in — shown once, ever, before a guest might otherwise hit a login wall
-    // elsewhere first (e.g. the hero "Get Started" button) and assume the
-    // whole app is gated. Originally targeted Vehicle/Challan/DL Info, but
-    // those ended up requiring login too (ULIP needs a session token, no
-    // guest token exists) — RTO Services / Visa are the ones that are
-    // actually true guest-accessible browsing (login only kicks in at
-    // "Apply Now"), so the spotlight was retargeted to them. New AppStorage
-    // key so it fires fresh even for users who saw the old version.
-    private let isSpotlightEnabled = true
-    @AppStorage("hasSeenServicesSpotlight") private var hasSeenSpotlight: Bool = false
-    @State private var showSpotlight = false
-    @State private var spotlightCardRect: CGRect = .zero
-    @State private var spotlightScreenSize: CGSize = .zero
-
     var body: some View {
         ZStack(alignment: .top) {
-            ScrollViewReader { scrollProxy in
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 0) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 0) {
 
-                        // Dark Section (Header & Hero)
-                        VStack(spacing: 24) {
-                            HomeHeaderView(onMenuTap: onMenuTap)
-                                .padding(.horizontal, 0)
-                            HomeHeroCardView()
-                            .padding(.horizontal, 10)
-                            .padding(.bottom, 25)
-                        }
-                        // Same treatment as RTOServicesView's dark top card: round the
-                        // BACKGROUND instead of .clipShape-ing the VStack. .clipShape clips the
-                        // content itself, so anything laid out even slightly wider than the
-                        // container — which is exactly what happens in iPad's compatibility
-                        // window — gets sliced off at the edge instead of fitting. Rounding the
-                        // background leaves the content's own width alone.
-                        .background(
-                            Color(red: 0.1, green: 0.11, blue: 0.11)
-                                .cornerRadius(20, corners: [.bottomLeft, .bottomRight])
-                        )
-
-                        // White Section (Services & Utilities)
-                        VStack(spacing: 8) {
-                            HomeServicesGridView()
-                                .padding(.top, 32)
-                                .id("homeSpotlightServicesSection")
-
-                            HomeUtilitiesGridView()
-                                .padding(.bottom, 20)
-
-                            VideoTutorialsGridView()
-                                .padding(.bottom, 20)
-
-                            HomeWorkflowView()
-
-                            HomeValuePropositionView()
-                        }
+                    // Dark Section (Header & Hero)
+                    VStack(spacing: 24) {
+                        HomeHeaderView(onMenuTap: onMenuTap)
+                            .padding(.horizontal, 0)
+                        HomeHeroCardView()
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 25)
                     }
-                    // Whole-view horizontal inset. Sits before .frame/.background so the white
-                    // fill still spans edge to edge behind the inset content.
-                    .padding(.horizontal, 16)
-                    .frame(maxWidth: .infinity)
-                    .background(Color.white)
-                }
-                .onAppear {
-                    guard isSpotlightEnabled, !hasSeenSpotlight else { return }
-                    // Mark as seen immediately — this coach mark shows exactly once,
-                    // regardless of how this particular showing ends (tapped "Got it",
-                    // tapped the dimmed backdrop, tapped straight through into Vehicle
-                    // Info, or just navigated away without interacting at all).
-                    hasSeenSpotlight = true
+                    // Same treatment as RTOServicesView's dark top card: round the
+                    // BACKGROUND instead of .clipShape-ing the VStack. .clipShape clips the
+                    // content itself, so anything laid out even slightly wider than the
+                    // container — which is exactly what happens in iPad's compatibility
+                    // window — gets sliced off at the edge instead of fitting. Rounding the
+                    // background leaves the content's own width alone.
+                    .background(
+                        Color(red: 0.1, green: 0.11, blue: 0.11)
+                            .cornerRadius(20, corners: [.bottomLeft, .bottomRight])
+                    )
 
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                        withAnimation(.easeInOut(duration: 0.5)) {
-                            scrollProxy.scrollTo("homeSpotlightServicesSection", anchor: .center)
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                            withAnimation(.easeInOut(duration: 0.3)) {
-                                showSpotlight = true
-                            }
-                        }
+                    // White Section (Services & Utilities)
+                    VStack(spacing: 8) {
+                        HomeServicesGridView()
+                            .padding(.top, 20)
+                            .padding(.bottom, 10)
+
+                        HomeUtilitiesGridView()
+                            .padding(.bottom, 10)
+
+                        VideoTutorialsGridView()
+                            .padding(.bottom, 20)
+
+                        HomeWorkflowView()
+
+                        HomeValuePropositionView()
                     }
                 }
-            }
-
-            if showSpotlight && spotlightCardRect != .zero {
-                SpotlightTooltipView(
-                    cardRect: spotlightCardRect,
-                    screenSize: spotlightScreenSize,
-                    onDismiss: {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showSpotlight = false
-                        }
-                    }
-                )
+                // Whole-view horizontal inset. Sits before .frame/.background so the white
+                // fill still spans edge to edge behind the inset content.
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity)
+                .background(Color.white)
             }
         }
         // Base background: dark fill for the status bar and scroll-bounce area, so no white gaps
         // show through. .vertical is all this needs — it covers the status bar and bounce area
         // without granting the fill any horizontal reach it has no use for.
         .background(Color(red: 0.11, green: 0.11, blue: 0.11).ignoresSafeArea(edges: .vertical))
-        .coordinateSpace(name: "homeSpotlightSpace")
-        .onPreferenceChange(SpotlightRectKey.self) { spotlightCardRect = $0 }
-        .background(
-            // Measures the real laid-out size for SpotlightTooltipView. This used to be a
-            // GeometryReader wrapping the whole body — but GeometryReader is greedy and
-            // proposes its own size to its children, and in iPad's iPhone-compatibility window
-            // that proposal came out wider than the window actually is, so everything inside
-            // was laid out too wide and spilled off the right edge. RTOServicesView renders
-            // correctly on iPad precisely because its root is a plain ZStack with no
-            // GeometryReader. Reading the size from .background() instead keeps the
-            // measurement without letting it drive any layout.
-            GeometryReader { geo in
-                Color.clear
-                    .onAppear { spotlightScreenSize = geo.size }
-                    .onChange(of: geo.size) { _, newSize in spotlightScreenSize = newSize }
-            }
-        )
         .navigationTitle("")
         .navigationBarHidden(true)
     }
@@ -550,34 +485,15 @@ struct HomeServicesGridView: View {
     // DummyTicketInitialView and AttestationInitialView respectively) rather than a toast. Android still toasts both, so
     // this set is deliberately ahead of Android until the same changes land there.
     private let comingSoonLabels: Set<String> = [
-        "Driving\nClasses",
         "Degree cert./\nTanscript", "Insurance"
     ]
+    // Which frequency-cap bucket (see GovDisclaimerFrequencyStore) the shared service WebView's
+    // disclaimer counts against — set right before generateToken/openDirectly below.
+    @State private var serviceDisclaimerKey: String? = nil
 
     var body: some View {
         ZStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
-                // Grouped on purpose: each of these is .hidden() (zero visual size) but still
-                // counts as its own child of the enclosing spacing VStack, so two separate
-                // links would charge that 10pt spacing twice as pure invisible space above
-                // the "Services We Provide" title. Grouping charges it once — same reasoning
-                // as HomeUtilitiesGridView's grouped links.
-                Group {
-                    NavigationLink(
-                        destination: CitizenServicesWebView(
-                            url: webLoginVM.generatedURL ?? "",
-                            title: webLoginVM.generatedTitle,
-                            showGovDisclaimer: true
-                        ),
-                        isActive: Binding(
-                            get: { webLoginVM.generatedURL != nil },
-                            set: { if !$0 { webLoginVM.reset() } }
-                        )
-                    ) { EmptyView() }
-
-                    NavigationLink(destination: ChallanDetailsView(), isActive: $navigateToChallanInfo) { EmptyView() }
-                }
-                .hidden()
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Services We Provide")
@@ -619,20 +535,30 @@ struct HomeServicesGridView: View {
                                 endPoint: .bottom
                             )
                         )
-                        // Reports this card's own frame for the Home spotlight
-                        // coach mark (see SpotlightTooltipView) — a single,
-                        // stable measurement of the whole card rather than of
-                        // an individual grid cell.
-                        .background(
-                            GeometryReader { cardGeo in
-                                Color.clear.preference(
-                                    key: SpotlightRectKey.self,
-                                    value: cardGeo.frame(in: .named("homeSpotlightSpace"))
-                                )
-                            }
-                        )
                 )
             }
+            // Hidden links live in a background, not as children of the spacing VStack above: .hidden() Group
+            // children each still take a slot there, so they pushed the section title down by several
+            // times that spacing. In a background they take no space at all.
+            .background(
+                ZStack {
+                    NavigationLink(
+                        destination: CitizenServicesWebView(
+                            url: webLoginVM.generatedURL ?? "",
+                            title: webLoginVM.generatedTitle,
+                            showGovDisclaimer: true,
+                            disclaimerServiceKey: serviceDisclaimerKey
+                        ),
+                        isActive: Binding(
+                            get: { webLoginVM.generatedURL != nil },
+                            set: { if !$0 { webLoginVM.reset() } }
+                        )
+                    ) { EmptyView() }
+
+                    NavigationLink(destination: ChallanDetailsView(), isActive: $navigateToChallanInfo) { EmptyView() }
+                }
+                .hidden()
+            )
             .alert("Something went wrong", isPresented: Binding(
                 get: { webLoginVM.errorMessage != nil },
                 set: { if !$0 { webLoginVM.errorMessage = nil } }
@@ -733,6 +659,24 @@ struct HomeServicesGridView: View {
             }
             .buttonStyle(NoHighlightButtonStyle())
 
+        // Driving Classes — a public browse-only page, so no login is needed (matches Android):
+        // a guest opens the plain itzeazy.in page directly, a logged-in user goes through the
+        // SSO token exchange for the personalized experience.
+        } else if label == "Driving\nClasses",
+                  let item = vm.webItems.first(where: { $0.label == label }) {
+            Button {
+                serviceDisclaimerKey = "driving_classes"
+                if authGate.isLoggedIn {
+                    webLoginVM.generateToken(urlString: item.url, title: "Driving Classes")
+                } else {
+                    webLoginVM.openDirectly(urlString: item.url, title: "Driving Classes")
+                }
+            } label: {
+                ServiceBoxView(title: label, iconName: icon)
+            }
+            .buttonStyle(NoHighlightButtonStyle())
+            .disabled(webLoginVM.isLoading)
+
         // All other service items — no WebView opens for a guest; login is
         // required before any order/service page loads.
         } else if let item = vm.webItems.first(where: { $0.label == label }) {
@@ -804,43 +748,6 @@ struct HomeUtilitiesGridView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 4) {
-                // Grouped into one VStack child on purpose: each of these is
-                // .hidden() (zero visual size) but still counts as its own
-                // child of the outer spacing VStack — seven separate hidden
-                // links were adding 7x that spacing as pure invisible space
-                // above "Utilities". Grouping charges that spacing only once.
-                Group {
-                    NavigationLink(
-                        destination: CitizenServicesWebView(
-                            url: webLoginVM.generatedURL ?? "",
-                            title: webLoginVM.generatedTitle,
-                            showGovDisclaimer: true,
-                            disclaimerServiceKey: utilityDisclaimerKey
-                        ),
-                        isActive: Binding(
-                            get: { webLoginVM.generatedURL != nil },
-                            set: { if !$0 { webLoginVM.reset() } }
-                        )
-                    ) { EmptyView() }
-
-                    // Single-level push straight to the station list — back
-                    // always goes to Home. The permission gate / manual
-                    // search below are presented as covers *before* this
-                    // fires, never pushed onto the stack themselves.
-                    NavigationLink(
-                        destination: EVChargeView(initialCoordinate: evManualCoordinate),
-                        isActive: $navigateToEVCharge
-                    ) { EmptyView() }
-
-                    NavigationLink(destination: VehicleSearchResultsView(), isActive: $navigateToVehicleInfo) { EmptyView() }
-                    NavigationLink(destination: ChallanDetailsView(), isActive: $navigateToChallanInfo) { EmptyView() }
-                    NavigationLink(destination: DLInfoView(), isActive: $navigateToDLInfo) { EmptyView() }
-                    NavigationLink(destination: TSVehicleScreen(), isActive: $navigateToTSVehicle) { EmptyView() }
-                    NavigationLink(destination: TSDLInfoScreen(), isActive: $navigateToTSDLInfo) { EmptyView() }
-                    NavigationLink(destination: PhotoMakerView(), isActive: $navigateToPhotoMaker) { EmptyView() }
-                    NavigationLink(destination: DocumentScannerView(), isActive: $navigateToDocumentScanner) { EmptyView() }
-                }
-                .hidden()
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Utilities")
@@ -883,6 +790,43 @@ struct HomeUtilitiesGridView: View {
                         )
                 )
             }
+            // Hidden links live in a background, not as children of the spacing VStack above: .hidden() Group
+            // children each still take a slot there, so they pushed the section title down by several
+            // times that spacing. In a background they take no space at all.
+            .background(
+                ZStack {
+                    NavigationLink(
+                        destination: CitizenServicesWebView(
+                            url: webLoginVM.generatedURL ?? "",
+                            title: webLoginVM.generatedTitle,
+                            showGovDisclaimer: true,
+                            disclaimerServiceKey: utilityDisclaimerKey
+                        ),
+                        isActive: Binding(
+                            get: { webLoginVM.generatedURL != nil },
+                            set: { if !$0 { webLoginVM.reset() } }
+                        )
+                    ) { EmptyView() }
+
+                    // Single-level push straight to the station list — back
+                    // always goes to Home. The permission gate / manual
+                    // search below are presented as covers *before* this
+                    // fires, never pushed onto the stack themselves.
+                    NavigationLink(
+                        destination: EVChargeView(initialCoordinate: evManualCoordinate),
+                        isActive: $navigateToEVCharge
+                    ) { EmptyView() }
+
+                    NavigationLink(destination: VehicleSearchResultsView(), isActive: $navigateToVehicleInfo) { EmptyView() }
+                    NavigationLink(destination: ChallanDetailsView(), isActive: $navigateToChallanInfo) { EmptyView() }
+                    NavigationLink(destination: DLInfoView(), isActive: $navigateToDLInfo) { EmptyView() }
+                    NavigationLink(destination: TSVehicleScreen(), isActive: $navigateToTSVehicle) { EmptyView() }
+                    NavigationLink(destination: TSDLInfoScreen(), isActive: $navigateToTSDLInfo) { EmptyView() }
+                    NavigationLink(destination: PhotoMakerView(), isActive: $navigateToPhotoMaker) { EmptyView() }
+                    NavigationLink(destination: DocumentScannerView(), isActive: $navigateToDocumentScanner) { EmptyView() }
+                }
+                .hidden()
+            )
             .alert("Something went wrong", isPresented: Binding(
                 get: { webLoginVM.errorMessage != nil },
                 set: { if !$0 { webLoginVM.errorMessage = nil } }

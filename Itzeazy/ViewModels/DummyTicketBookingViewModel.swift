@@ -1,86 +1,6 @@
 import Foundation
 import Combine
 
-enum DummyTicketServiceType: String, CaseIterable, Identifiable {
-    case flight = "FLIGHT"
-    case hotel = "HOTEL"
-    case both = "BOTH"
-
-    var id: String { rawValue }
-}
-
-enum DummyTicketTripType: String, CaseIterable, Identifiable {
-    case oneWay = "ONE WAY"
-    case roundTrip = "ROUND TRIP"
-    case multiTrip = "MULTI TRIP"
-
-    var id: String { rawValue }
-}
-
-/// Hotel's own "Select Trip Type" equivalent (Figma node 3497:6972) — a hotel stay has no
-/// one-way/round-trip/multi-trip concept, so this is a separate enum from DummyTicketTripType
-/// rather than a repurposing of it.
-enum DummyTicketStayType: String, CaseIterable, Identifiable {
-    case single = "Single Stay"
-    case couple = "Couple Stay"
-    case family = "Family Stay"
-
-    var id: String { rawValue }
-}
-
-/// Hotel Personal Details' own "Stay Preferences" section (Figma node 3497:7146) — has no Flight
-/// equivalent.
-enum DummyTicketSmokingPreference: String, CaseIterable, Identifiable {
-    case nonSmoking = "Non-Smoking"
-    case smoking = "Smoking"
-
-    var id: String { rawValue }
-}
-
-enum DummyTicketBedConfiguration: String, CaseIterable, Identifiable {
-    case kingBed = "King Bed"
-    case twinBeds = "Twin Beds"
-
-    var id: String { rawValue }
-}
-
-/// Hotel Additional Details' own "Delivery Method" section (Figma node 3497:7346) — has no Flight
-/// equivalent (Flight has separate WhatsApp/Email PDF copy toggles instead of one exclusive choice).
-enum DummyTicketDeliveryMethod: String, CaseIterable, Identifiable {
-    case email = "Email"
-    case whatsapp = "WhatsApp"
-
-    var id: String { rawValue }
-}
-
-/// One passenger added via Personal Details' "+ Add Passenger" — Passenger 1's own fields stay
-/// as separate top-level @Published properties on DummyTicketBookingViewModel (unchanged, so
-/// Review Booking / editPersonal() / passengerName / phoneNumber all keep working exactly as
-/// before); this only models passengers 2+.
-struct DummyTicketPassenger: Identifiable {
-    let id = UUID()
-    var title: String = "Mr."
-    var firstName: String = ""
-    var lastName: String = ""
-    var dateOfBirth: Date? = nil
-    var gender: String = "Male"
-    var passportNumber: String = ""
-    var nationality: CountryInfo = countries.first(where: { $0.isoCode == "IN" }) ?? countries[0]
-}
-
-/// One guest added via Hotel Personal Details' "Add Guest +" — same idea as DummyTicketPassenger,
-/// but without `gender`: Figma's Guest card has no gender field (Nationality shares DOB's row
-/// instead), so this is its own struct rather than reusing DummyTicketPassenger with an unused field.
-struct DummyTicketGuest: Identifiable {
-    let id = UUID()
-    var title: String = "Mr."
-    var firstName: String = ""
-    var lastName: String = ""
-    var dateOfBirth: Date? = nil
-    var passportNumber: String = ""
-    var nationality: CountryInfo = countries.first(where: { $0.isoCode == "IN" }) ?? countries[0]
-}
-
 // MARK: - DummyTicketBookingViewModel
 // Single shared source of truth for the whole 5-step Dummy Tickets flow (Initial -> Route Details
 // -> Personal Details -> Additional Details -> Review Booking -> Payment), created once in
@@ -102,74 +22,21 @@ final class DummyTicketBookingViewModel: ObservableObject {
     @Published var showPersonalDetails = false
     @Published var showAdditionalDetails = false
     @Published var showReviewBooking = false
-    @Published var showPayment = false
-    @Published var showConfirmation = false
-
-    /// Set true once, right before DummyTicketInitialView is asked to dismiss itself — see
-    /// returnHome() below.
-    @Published var returnHomeRequested = false
-
-    /// The Flight confirmation screen's "Booking ID: #DT-XXXXX" — generated once when payment
-    /// succeeds (not per-render) so it stays the same if the user navigates away and back.
-    @Published var bookingReference: String? = nil
-
-    /// The Hotel confirmation screen's "BOOKING ID #ITZ-HXXX-XXX" (Figma node 3497:7780) — a
-    /// distinct format from Flight's, kept as its own field rather than reusing bookingReference.
-    @Published var hotelBookingReference: String? = nil
-
-    private static func generateBookingReference() -> String {
-        "DT-\(Int.random(in: 10000...99999))"
-    }
-
-    private static func generateHotelBookingReference() -> String {
-        "ITZ-H\(Int.random(in: 100...999))-\(Int.random(in: 100...999))"
-    }
-
-    /// Called by Payment's "Make Payment" button — generates the booking reference (once, in
-    /// whichever format this booking's service type uses) and pushes the confirmation screen.
-    func confirmBooking() {
-        switch selectedServiceType {
-        case .hotel:
-            if hotelBookingReference == nil {
-                hotelBookingReference = Self.generateHotelBookingReference()
-            }
-        case .flight, .both:
-            if bookingReference == nil {
-                bookingReference = Self.generateBookingReference()
-            }
-        }
-        showConfirmation = true
-    }
 
     /// Collapses the stack back to Route Details — used by Review Booking's "Route Information" Edit.
     func editRoute() {
-        popStack([\.showPayment, \.showReviewBooking, \.showAdditionalDetails, \.showPersonalDetails])
+        popStack([\.showReviewBooking, \.showAdditionalDetails, \.showPersonalDetails])
     }
 
     /// Collapses the stack back to Personal Details — used by Review Booking's "Passenger
     /// Information" and "Contact Details" Edit links (both live on that same screen).
     func editPersonal() {
-        popStack([\.showPayment, \.showReviewBooking, \.showAdditionalDetails])
+        popStack([\.showReviewBooking, \.showAdditionalDetails])
     }
 
     /// Collapses the stack back to Additional Details — used by Review Booking's "Preferences" Edit links.
     func editAdditional() {
-        popStack([\.showPayment, \.showReviewBooking])
-    }
-
-    /// Unwinds the ENTIRE flow back to HomeView — used by Confirmation's "Back Home" button.
-    /// Collapses every pushed screen's isActive flag back to Route Details (same staged mechanism
-    /// as editRoute()), then, once that settles, flips returnHomeRequested — DummyTicketInitialView
-    /// observes that flag and calls its own presentationMode.dismiss() at that point, which is the
-    /// one dismiss() call that's actually well-defined (it's the current top of the stack by then).
-    func returnHome() {
-        let flags: [ReferenceWritableKeyPath<DummyTicketBookingViewModel, Bool>] = [
-            \.showConfirmation, \.showPayment, \.showReviewBooking, \.showAdditionalDetails, \.showPersonalDetails, \.showRouteDetails
-        ]
-        popStack(flags)
-        DispatchQueue.main.asyncAfter(deadline: .now() + Double(flags.count) * 0.45) { [weak self] in
-            self?.returnHomeRequested = true
-        }
+        popStack([\.showReviewBooking])
     }
 
     /// Flips each flag to false one at a time, current screen first, with a short delay between
@@ -194,18 +61,22 @@ final class DummyTicketBookingViewModel: ObservableObject {
     @Published var departureDate: Date? = nil
     @Published var selectedServiceType: DummyTicketServiceType = .flight
     @Published var selectedTripType: DummyTicketTripType = .oneWay
+    @Published var returnDate: Date? = nil
+    /// Legs after the first one, used only for multi city.
+    @Published var extraRoutes: [DummyTicketLeg] = []
+    @Published var travelClass: String = "Economy"
 
     // MARK: Route Details (step 1) — Hotel fields (Figma nodes 3497:6908, 3497:6972)
     @Published var hotelCity: String = ""
     @Published var checkInDate: Date? = nil
     @Published var checkOutDate: Date? = nil
     @Published var selectedStayType: DummyTicketStayType = .single
-    @Published var hotelCategory: String = "5 Star"
+    @Published var hotelCategory: String = "3 Star"
     @Published var roomsCount: Int = 1
     @Published var guestsCount: Int = 2
 
     // MARK: Personal Details (step 2)
-    @Published var mobileCountry: CountryInfo = countries.first(where: { $0.isoCode == "IN" }) ?? countries[0]
+    @Published var mobileCode: String = "+91"
     @Published var mobileNumber: String = ""
     @Published var emailAddress: String = ""
     @Published var title: String = "Mr."
@@ -214,13 +85,17 @@ final class DummyTicketBookingViewModel: ObservableObject {
     @Published var dateOfBirth: Date? = nil
     @Published var gender: String = "Male"
     @Published var passportNumber: String = ""
-    @Published var nationality: CountryInfo = countries.first(where: { $0.isoCode == "IN" }) ?? countries[0]
+    @Published var passportExpiry: Date? = nil
+    @Published var nationality: String = "Indian"
 
-    /// Passengers 2+, added via Personal Details' "+ Add Passenger". Each renders as its own
-    /// "Passenger N" card below the main Passenger 1 card.
+    /// Travellers 2+, added via "+ Add Passenger" / "Add Guest +". Each renders as its own card
+    /// below the first traveller's card.
     @Published var additionalPassengers: [DummyTicketPassenger] = []
 
+    var canAddPassenger: Bool { additionalPassengers.count + 1 < limits.passengers }
+
     func addPassenger() {
+        guard canAddPassenger else { return }
         additionalPassengers.append(DummyTicketPassenger())
     }
 
@@ -229,28 +104,17 @@ final class DummyTicketBookingViewModel: ObservableObject {
     }
 
     // MARK: Personal Details (step 2) — Hotel fields (Figma node 3497:7146)
-    // "Guest 1 (Primary)" reuses the Flight fields directly above (title/firstName/lastName/
-    // dateOfBirth/nationality/passportNumber) — this screen just doesn't show `gender` for it,
-    // since Figma's Guest card has no gender field. Guests 2+ use their own DummyTicketGuest
-    // (below), not DummyTicketPassenger, for the same reason.
+    // "Guest 1 (Primary)" reuses the fields directly above; guests 2+ are additionalPassengers.
     @Published var smokingPreference: DummyTicketSmokingPreference = .nonSmoking
     @Published var bedConfiguration: DummyTicketBedConfiguration = .kingBed
-    @Published var additionalGuests: [DummyTicketGuest] = []
-
-    func addGuest() {
-        additionalGuests.append(DummyTicketGuest())
-    }
-
-    func removeGuest(_ id: DummyTicketGuest.ID) {
-        additionalGuests.removeAll { $0.id == id }
-    }
 
     // MARK: Additional Details (step 3)
-    @Published var travelPurpose: String? = nil
+    @Published var travelPurpose: String = "Tourist Visa"
     @Published var specialInstructions: String = ""
     @Published var sendWhatsAppCopy: Bool = false
     @Published var sendEmailPDFCopy: Bool = true
-    @Published var isUrgentProcessing: Bool = true
+    /// Off unless the user turns it on: it adds to a real payment.
+    @Published var isUrgentProcessing: Bool = false
 
     // MARK: Additional Details (step 3) — Hotel fields (Figma node 3497:7346)
     @Published var hotelWantsFreeBreakfast: Bool = true
@@ -281,6 +145,16 @@ final class DummyTicketBookingViewModel: ObservableObject {
     var departureDateText: String {
         guard let departureDate else { return "Departure Date" }
         return Self.dateFormatter.string(from: departureDate)
+    }
+
+    var returnDateText: String {
+        guard let returnDate else { return "Return Date" }
+        return Self.dateFormatter.string(from: returnDate)
+    }
+
+    func legDateText(_ date: Date?) -> String {
+        guard let date else { return "Departure Date" }
+        return Self.dateFormatter.string(from: date)
     }
 
     var checkInDateText: String {
@@ -357,6 +231,161 @@ final class DummyTicketBookingViewModel: ObservableObject {
     }
 
     var phoneNumber: String {
-        "\(mobileCountry.phoneCode) \(mobileNumber)"
+        "\(mobileCode) \(mobileNumber)"
+    }
+
+    // MARK: - Server prices and choices
+
+    @Published private(set) var pricing: DummyPricing? = nil
+    @Published private(set) var pricingError: String? = nil
+    private var isLoadingPrices = false
+
+    private let gateway: BookingGateway
+    private let submitter = OrderSubmitter()
+
+    init(gateway: BookingGateway? = nil) {
+        self.gateway = gateway ?? BookingService(baseURL: AppEnvironment.current.baseURL)
+    }
+
+    var limits: DummyLimits { pricing?.limits ?? DummyLimits() }
+    var choices: DummyChoices { pricing?.choices ?? DummyChoices() }
+
+    /// The total for what is entered now; nil until the prices have loaded.
+    var quote: DummyQuote? { pricing.map { DummyTicketRules.quote(draft, $0) } }
+
+    /// Fetches prices and choice lists. Called by the screens; does nothing once loaded.
+    func loadPricing() {
+        guard !isLoadingPrices, pricing == nil else { return }
+        isLoadingPrices = true
+        pricingError = nil
+        Task {
+            defer { isLoadingPrices = false }
+            switch await gateway.dummyPrices() {
+            case .success(let dto):
+                pricing = dto.pricing
+                if pricing == nil { pricingError = BookingError.unreadableAnswer }
+            case .failure(let error):
+                pricingError = error.message
+            }
+        }
+    }
+
+    /// City / airport suggestions for what has been typed; empty when there are none.
+    func searchPlaces(_ query: String, forHotel: Bool) async -> [String] {
+        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard case .success(let places) = await gateway.searchPlaces(words) else { return [] }
+        var seen = Set<String>()
+        return places.compactMap { forHotel ? $0.hotelValue : $0.flightValue }.filter { seen.insert($0).inserted }
+    }
+
+    // MARK: - Routes
+
+    /// Choosing multi city shows the second leg straight away.
+    func selectTripType(_ type: DummyTicketTripType) {
+        selectedTripType = type
+        if type == .multiTrip && extraRoutes.isEmpty { extraRoutes = [DummyTicketLeg(from: toLocation)] }
+    }
+
+    var canAddRoute: Bool { extraRoutes.count + 1 < limits.routes }
+
+    /// "Add More Routes": a trip with several legs is a multi city trip.
+    func addRoute() {
+        guard canAddRoute else { return }
+        // The next leg usually starts where the previous one ended.
+        let from = extraRoutes.last?.to ?? toLocation
+        selectedTripType = .multiTrip
+        extraRoutes.append(DummyTicketLeg(from: from))
+    }
+
+    func removeRoute(_ id: DummyTicketLeg.ID) {
+        extraRoutes.removeAll { $0.id == id }
+    }
+
+    // MARK: - Checks
+
+    var draft: DummyTicketDraft {
+        let first = DummyTicketPassenger(
+            title: title, firstName: firstName, lastName: lastName, dateOfBirth: dateOfBirth,
+            gender: gender, passportNumber: passportNumber, passportExpiry: passportExpiry,
+            nationality: nationality
+        )
+        return DummyTicketDraft(
+            serviceType: selectedServiceType, tripType: selectedTripType,
+            from: fromLocation, to: toLocation, departureDate: departureDate, returnDate: returnDate,
+            extraRoutes: extraRoutes, travelClass: travelClass,
+            hotelCity: hotelCity, checkInDate: checkInDate, checkOutDate: checkOutDate,
+            stayType: selectedStayType, hotelCategory: hotelCategory, rooms: roomsCount, guests: guestsCount,
+            smoking: smokingPreference, bed: bedConfiguration,
+            freeBreakfast: hotelWantsFreeBreakfast, highSpeedWiFi: hotelWantsHighSpeedWiFi,
+            refundable: hotelWantsRefundable, nearCenter: hotelWantsNearCenter,
+            estimatedArrival: DummyTicketRules.arrivalText(estimatedArrivalTime),
+            deliveryMethod: deliveryMethod, hotelSpecialRequests: hotelSpecialRequests,
+            mobileCode: mobileCode, mobile: mobileNumber, email: emailAddress,
+            passengers: [first] + additionalPassengers,
+            purpose: travelPurpose, specialInstructions: specialInstructions,
+            sendWhatsAppCopy: sendWhatsAppCopy, sendEmailPDFCopy: sendEmailPDFCopy,
+            urgent: isUrgentProcessing
+        )
+    }
+
+    /// The entry screen has no extra legs yet, so only its own fields are checked there.
+    func entryProblem() -> String? {
+        var entry = draft
+        if entry.tripType == .multiTrip { entry.tripType = .oneWay }
+        return DummyTicketRules.tripProblem(entry, limits)
+    }
+
+    func tripProblem() -> String? { DummyTicketRules.tripProblem(draft, limits) }
+
+    func travellerProblem() -> String? { DummyTicketRules.travellerProblem(draft, limits) }
+
+    // MARK: - Creating the order
+
+    @Published private(set) var isSubmitting = false
+    /// Set once the server has created the order; the review screen then opens it.
+    @Published var createdOrderId: String? = nil
+    /// A sentence to show when the order could not be created.
+    @Published var orderMessage: String? = nil
+    /// Set when there is no login to order with; the review screen then asks for one.
+    @Published var needsLogin = false
+
+    /// Creates the order. Nothing is charged here; the user pays from the order screen.
+    func placeOrder() {
+        guard !isSubmitting, createdOrderId == nil else { return }
+        // Never order at a price the user has not seen.
+        guard pricing != nil else {
+            loadPricing()
+            orderMessage = "Prices are still loading."
+            return
+        }
+        if let problem = DummyTicketRules.bookingProblem(draft, limits) {
+            orderMessage = problem
+            return
+        }
+        guard let token = AuthSessionStorage.shared.getToken() else {
+            needsLogin = true
+            return
+        }
+        let body = BookingService.encode(DummyTicketRules.request(draft))
+        isSubmitting = true
+        orderMessage = nil
+        Task {
+            defer { isSubmitting = false }
+            let result = await submitter.submit(token: token, body: body) { token, key, body in
+                await gateway.createDummyTicket(token: token, key: key, body: body)
+            }
+            switch result {
+            case .success(let order):
+                createdOrderId = order.orderId
+            case .failure(let error):
+                if error.isSessionExpired {
+                    NotificationCenter.default.post(name: .itzeazyUnauthorized, object: nil)
+                } else {
+                    orderMessage = error.message
+                }
+            case nil:
+                break
+            }
+        }
     }
 }

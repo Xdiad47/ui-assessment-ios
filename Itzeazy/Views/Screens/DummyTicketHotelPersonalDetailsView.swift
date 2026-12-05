@@ -27,12 +27,17 @@ struct DummyTicketHotelPersonalDetailsView: View {
     @State private var showTitlePicker = false
     @State private var showNationalityPicker = false
     @State private var showDOBPicker = false
+    @State private var showExpiryPicker = false
+    @State private var showGenderPicker = false
+    @State private var showCodePicker = false
+    @State private var problem: String? = nil
 
     private enum Field {
         case mobile, email, firstName, lastName, passport
     }
 
-    private let titleOptions = ["Mr.", "Mrs.", "Ms.", "Dr."]
+    private var titleOptions: [String] { booking.choices.titles }
+    private var genderOptions: [String] { booking.choices.genders }
 
     private let brandRed = Color(red: 1, green: 0, blue: 0)
     private let strokeColor = Color(red: 0.72, green: 0.72, blue: 0.72)
@@ -79,6 +84,8 @@ struct DummyTicketHotelPersonalDetailsView: View {
             .ignoresSafeArea(.container, edges: .vertical)
         }
         .navigationBarHidden(true)
+        .dummyToast($problem)
+        .onAppear { booking.loadPricing() }
         .sheet(isPresented: $showTitlePicker) {
             PickerSheetView(
                 title: "Choose Title",
@@ -91,16 +98,34 @@ struct DummyTicketHotelPersonalDetailsView: View {
         .sheet(isPresented: $showNationalityPicker) {
             PickerSheetView(
                 title: "Choose Nationality",
-                items: countries,
-                displayText: { $0.name },
-                isSearchable: true,
-                onSelect: { booking.nationality = $0 }
+                items: booking.choices.nationalities.map { IdentifiableString(value: $0) },
+                displayText: { $0.value },
+                onSelect: { booking.nationality = $0.value }
             )
             .environmentObject(booking)
         }
         .sheet(isPresented: $showDOBPicker) {
             dobPickerSheet
                 .environmentObject(booking)
+        }
+        .sheet(isPresented: $showExpiryPicker) {
+            DummyDateSheet(title: "Passport Expiry", date: $booking.passportExpiry, range: DummyDateSheet.expiryRange)
+        }
+        .sheet(isPresented: $showGenderPicker) {
+            PickerSheetView(
+                title: "Choose Gender",
+                items: genderOptions.map { IdentifiableString(value: $0) },
+                displayText: { $0.value },
+                onSelect: { booking.gender = $0.value }
+            )
+        }
+        .sheet(isPresented: $showCodePicker) {
+            PickerSheetView(
+                title: "Choose Country Code",
+                items: booking.choices.phoneCodes.map { IdentifiableString(value: $0) },
+                displayText: { $0.value },
+                onSelect: { booking.mobileCode = $0.value }
+            )
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             tabBarState.isHidden = true
@@ -207,11 +232,11 @@ struct DummyTicketHotelPersonalDetailsView: View {
             contactInformationCard
             guest1Card
 
-            ForEach($booking.additionalGuests) { $guest in
+            ForEach($booking.additionalPassengers) { $guest in
                 DummyTicketHotelGuestCard(
                     guest: $guest,
                     number: guestNumber(for: guest.id),
-                    onRemove: { booking.removeGuest(guest.id) }
+                    onRemove: { booking.removePassenger(guest.id) }
                 )
             }
 
@@ -229,8 +254,8 @@ struct DummyTicketHotelPersonalDetailsView: View {
         }
     }
 
-    private func guestNumber(for id: DummyTicketGuest.ID) -> Int {
-        (booking.additionalGuests.firstIndex(where: { $0.id == id }).map { $0 + 2 }) ?? 2
+    private func guestNumber(for id: DummyTicketPassenger.ID) -> Int {
+        (booking.additionalPassengers.firstIndex(where: { $0.id == id }).map { $0 + 2 }) ?? 2
     }
 
     // MARK: - Contact Information card
@@ -254,8 +279,11 @@ struct DummyTicketHotelPersonalDetailsView: View {
 
             VStack(spacing: 16) {
                 HStack(spacing: 12) {
-                    staticBoxField(value: "+\(booking.mobileCountry.phoneCode.filter(\.isNumber))")
-                        .frame(width: 80)
+                    Button(action: { showCodePicker = true }) {
+                        staticBoxField(value: booking.mobileCode)
+                    }
+                    .buttonStyle(.plain)
+                    .frame(width: 80)
                     editableBoxField(label: "Mobile Number", value: $booking.mobileNumber, placeholder: "Mobile Number", keyboardType: .numberPad, focus: .mobile)
                 }
                 editableBoxField(label: "Email Address", value: $booking.emailAddress, placeholder: "Email Address", keyboardType: .emailAddress, focus: .email)
@@ -313,8 +341,8 @@ struct DummyTicketHotelPersonalDetailsView: View {
 
                 Spacer(minLength: 8)
 
-                Button(action: { booking.addGuest() }) {
-                    Text("Add Guest +")
+                Button(action: { booking.addPassenger() }) {
+                    Text(booking.canAddPassenger ? "Add Guest +" : "")
                         .font(Font.custom("PlusJakartaSans-Bold", size: 14))
                         .foregroundColor(brandRed)
                 }
@@ -337,11 +365,18 @@ struct DummyTicketHotelPersonalDetailsView: View {
                 HStack(alignment: .top, spacing: 16) {
                     guestDOBField(dateText: dobText, isPlaceholder: booking.dateOfBirth == nil) { showDOBPicker = true }
                         .frame(maxWidth: .infinity)
-                    guestDropdownField(label: "NATIONALITY", value: booking.nationality.name, action: { showNationalityPicker = true })
+                    guestDropdownField(label: "NATIONALITY", value: booking.nationality, action: { showNationalityPicker = true })
                         .frame(maxWidth: .infinity)
                 }
 
                 guestFormField(label: "PASSPORT NUMBER", value: $booking.passportNumber, placeholder: "Enter passport if applicable", focus: .passport)
+
+                HStack(alignment: .top, spacing: 16) {
+                    expiryField
+                        .frame(maxWidth: .infinity)
+                    guestDropdownField(label: "GENDER", value: booking.gender, action: { showGenderPicker = true })
+                        .frame(maxWidth: .infinity)
+                }
             }
             .padding(20)
         }
@@ -397,9 +432,9 @@ struct DummyTicketHotelPersonalDetailsView: View {
         }
     }
 
-    private func guestDOBField(dateText: String, isPlaceholder: Bool, action: @escaping () -> Void) -> some View {
+    private func guestDOBField(label: String = "DATE OF BIRTH", dateText: String, isPlaceholder: Bool, action: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("DATE OF BIRTH")
+            Text(label)
                 .font(Font.custom("Inter-Bold", size: 10))
                 .tracking(0.5)
                 .foregroundColor(fieldLabelGray)
@@ -419,6 +454,14 @@ struct DummyTicketHotelPersonalDetailsView: View {
             }
             .buttonStyle(.plain)
         }
+    }
+
+    private var expiryField: some View {
+        guestDOBField(
+            label: "PASSPORT EXPIRY",
+            dateText: booking.passportExpiry.map { Self.dobFormatter.string(from: $0) } ?? "DD / MM / YYYY",
+            isPlaceholder: booking.passportExpiry == nil
+        ) { showExpiryPicker = true }
     }
 
     // MARK: - Stay preferences card
@@ -564,7 +607,13 @@ struct DummyTicketHotelPersonalDetailsView: View {
             }
             .buttonStyle(.plain)
 
-            Button(action: { booking.showAdditionalDetails = true }) {
+            Button(action: {
+                if let message = booking.travellerProblem() {
+                    problem = message
+                } else {
+                    booking.showAdditionalDetails = true
+                }
+            }) {
                 HStack(spacing: 8) {
                     Text("NEXT")
                         .font(Font.custom("Inter-Bold", size: 14))
@@ -624,7 +673,8 @@ struct DummyTicketHotelPersonalDetailsView: View {
 // bound to `guest` instead of the shared booking model), mirroring DummyTicketAdditionalPassengerCard
 // on the Flight side but without a gender field, matching Guest 1's own field set above.
 private struct DummyTicketHotelGuestCard: View {
-    @Binding var guest: DummyTicketGuest
+    @EnvironmentObject private var booking: DummyTicketBookingViewModel
+    @Binding var guest: DummyTicketPassenger
     let number: Int
     let onRemove: () -> Void
 
@@ -632,12 +682,15 @@ private struct DummyTicketHotelGuestCard: View {
     @State private var showTitlePicker = false
     @State private var showNationalityPicker = false
     @State private var showDOBPicker = false
+    @State private var showExpiryPicker = false
+    @State private var showGenderPicker = false
 
     private enum Field {
         case firstName, lastName, passport
     }
 
-    private let titleOptions = ["Mr.", "Mrs.", "Ms.", "Dr."]
+    private var titleOptions: [String] { booking.choices.titles }
+    private var genderOptions: [String] { booking.choices.genders }
 
     private let brandRed = Color(red: 1, green: 0, blue: 0)
     private let strokeColor = Color(red: 0.72, green: 0.72, blue: 0.72)
@@ -690,11 +743,18 @@ private struct DummyTicketHotelGuestCard: View {
 
                 HStack(alignment: .top, spacing: 16) {
                     dobField.frame(maxWidth: .infinity)
-                    dropdownField(label: "NATIONALITY", value: guest.nationality.name, action: { showNationalityPicker = true })
+                    dropdownField(label: "NATIONALITY", value: guest.nationality, action: { showNationalityPicker = true })
                         .frame(maxWidth: .infinity)
                 }
 
                 formField(label: "PASSPORT NUMBER", value: $guest.passportNumber, placeholder: "Enter passport if applicable", focus: .passport)
+
+                HStack(alignment: .top, spacing: 16) {
+                    expiryField
+                        .frame(maxWidth: .infinity)
+                    dropdownField(label: "GENDER", value: guest.gender, action: { showGenderPicker = true })
+                        .frame(maxWidth: .infinity)
+                }
             }
             .padding(20)
         }
@@ -712,14 +772,24 @@ private struct DummyTicketHotelGuestCard: View {
         .sheet(isPresented: $showNationalityPicker) {
             PickerSheetView(
                 title: "Choose Nationality",
-                items: countries,
-                displayText: { $0.name },
-                isSearchable: true,
-                onSelect: { guest.nationality = $0 }
+                items: booking.choices.nationalities.map { IdentifiableString(value: $0) },
+                displayText: { $0.value },
+                onSelect: { guest.nationality = $0.value }
             )
         }
         .sheet(isPresented: $showDOBPicker) {
             dobPickerSheet
+        }
+        .sheet(isPresented: $showExpiryPicker) {
+            DummyDateSheet(title: "Passport Expiry", date: $guest.passportExpiry, range: DummyDateSheet.expiryRange)
+        }
+        .sheet(isPresented: $showGenderPicker) {
+            PickerSheetView(
+                title: "Choose Gender",
+                items: genderOptions.map { IdentifiableString(value: $0) },
+                displayText: { $0.value },
+                onSelect: { guest.gender = $0.value }
+            )
         }
     }
 
@@ -735,6 +805,30 @@ private struct DummyTicketHotelGuestCard: View {
                     Text(dobText)
                         .font(Font.custom("Inter", size: 14).weight(.medium))
                         .foregroundColor(guest.dateOfBirth == nil ? mutedGray : darkText)
+                    Spacer()
+                    Image(systemName: "calendar")
+                        .font(.system(size: 12))
+                        .foregroundColor(mutedGray)
+                }
+                .padding(12)
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(strokeColor, lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var expiryField: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("PASSPORT EXPIRY")
+                .font(Font.custom("Inter-Bold", size: 10))
+                .tracking(0.5)
+                .foregroundColor(fieldLabelGray)
+
+            Button(action: { showExpiryPicker = true }) {
+                HStack {
+                    Text(guest.passportExpiry.map { Self.dobFormatter.string(from: $0) } ?? "DD / MM / YYYY")
+                        .font(Font.custom("Inter", size: 14).weight(.medium))
+                        .foregroundColor(guest.passportExpiry == nil ? mutedGray : darkText)
                     Spacer()
                     Image(systemName: "calendar")
                         .font(.system(size: 12))

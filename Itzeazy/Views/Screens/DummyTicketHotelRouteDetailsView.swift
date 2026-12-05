@@ -36,15 +36,10 @@ struct DummyTicketHotelRouteDetailsView: View {
     private let darkCard = Color(red: 0.10, green: 0.11, blue: 0.11)
     private let fieldLabelGray = Color(red: 0.373, green: 0.369, blue: 0.369)
 
-    private let categoryOptions = ["3 Star", "4 Star", "5 Star"]
-    private let roomOptions = Array(1...5)
-    private let guestOptions = Array(1...8)
+    private var roomOptions: [Int] { Array(1...max(1, booking.limits.rooms)) }
+    private var guestOptions: [Int] { Array(1...max(1, booking.limits.guests)) }
 
-    // Fixed placeholder amounts, matching Figma's own numbers — no live fare engine exists for a
-    // "dummy ticket", same reasoning DummyTicketRouteDetailsView's Base Fare/GST/Total already use.
-    private let roomFare = "₹499"
-    private let gst = "₹90"
-    private let totalAmount = "₹589"
+    @State private var problem: String? = nil
 
     var body: some View {
         GeometryReader { proxy in
@@ -74,6 +69,8 @@ struct DummyTicketHotelRouteDetailsView: View {
             .ignoresSafeArea(.container, edges: .vertical)
         }
         .navigationBarHidden(true)
+        .dummyToast($problem)
+        .onAppear { booking.loadPricing() }
         .sheet(isPresented: $showCheckInPicker) {
             checkInDatePickerSheet
                 .environmentObject(booking)
@@ -85,7 +82,7 @@ struct DummyTicketHotelRouteDetailsView: View {
         .sheet(isPresented: $showCategoryPicker) {
             PickerSheetView(
                 title: "Hotel Category",
-                items: categoryOptions.map { IdentifiableString(value: $0) },
+                items: booking.choices.hotelCategories.map { IdentifiableString(value: $0) },
                 displayText: { $0.value },
                 onSelect: { booking.hotelCategory = $0.value }
             )
@@ -227,6 +224,7 @@ struct DummyTicketHotelRouteDetailsView: View {
 
             hotelDetailsCard
             hotelSummaryCard
+            if booking.pricing == nil { DummyLoadingNotice() }
             nextButton
         }
         .padding(.horizontal, 16)
@@ -300,6 +298,7 @@ struct DummyTicketHotelRouteDetailsView: View {
                             .focused($isCityFocused)
                     }
                 }
+                .placeSuggestions($booking.hotelCity, isFocused: isCityFocused, forHotel: true)
 
                 hotelDropdownBlock(label: "HOTEL CATEGORY", icon: "star.fill", value: booking.hotelCategory) {
                     showCategoryPicker = true
@@ -432,8 +431,11 @@ struct DummyTicketHotelRouteDetailsView: View {
                 }
 
                 VStack(spacing: 16) {
-                    fareRow(label: "Rooms x\(booking.roomsCount)", value: roomFare)
-                    fareRow(label: "GST (18%)", value: gst)
+                    fareRow(label: "Rooms x\(booking.roomsCount)", value: rupees(booking.quote?.hotelFare))
+                    if let urgent = booking.quote?.urgentFee, urgent > 0 {
+                        fareRow(label: "Urgent Processing", value: rupees(urgent))
+                    }
+                    fareRow(label: "GST (\(booking.quote.map { "\($0.gstPercent)" } ?? "—")%)", value: rupees(booking.quote?.gst))
                 }
                 .padding(.top, 4)
                 .overlay(Rectangle().fill(Color.white.opacity(0.15)).frame(height: 1), alignment: .top)
@@ -443,7 +445,7 @@ struct DummyTicketHotelRouteDetailsView: View {
                         .font(Font.custom("Inter-Bold", size: 18))
                         .foregroundColor(.white)
                     Spacer()
-                    Text(totalAmount)
+                    Text(rupees(booking.quote?.total))
                         .font(Font.custom("Inter-Bold", size: 24))
                         .foregroundColor(brandRed)
                 }
@@ -471,7 +473,13 @@ struct DummyTicketHotelRouteDetailsView: View {
     // MARK: - Next button
 
     private var nextButton: some View {
-        Button(action: { booking.showPersonalDetails = true }) {
+        Button(action: {
+            if let message = booking.tripProblem() {
+                problem = message
+            } else {
+                booking.showPersonalDetails = true
+            }
+        }) {
             HStack(spacing: 8) {
                 Text("NEXT")
                     .font(Font.custom("PlusJakartaSans-ExtraBold", size: 16))
@@ -498,7 +506,10 @@ struct DummyTicketHotelRouteDetailsView: View {
                 Text("Check In Date")
                     .font(Font.custom("PlusJakartaSans-Bold", size: 16))
                 Spacer()
-                Button("Done") { showCheckInPicker = false }
+                Button("Done") {
+                    if booking.checkInDate == nil { booking.checkInDate = Date() }
+                    showCheckInPicker = false
+                }
                     .font(.body.bold())
                     .foregroundColor(brandRed)
             }
@@ -511,7 +522,7 @@ struct DummyTicketHotelRouteDetailsView: View {
                     get: { booking.checkInDate ?? Date() },
                     set: { booking.checkInDate = $0 }
                 ),
-                in: Date()...,
+                in: DummyTicketRules.travelDates(),
                 displayedComponents: .date
             )
             .datePickerStyle(.graphical)
@@ -532,7 +543,10 @@ struct DummyTicketHotelRouteDetailsView: View {
                 Text("Check Out Date")
                     .font(Font.custom("PlusJakartaSans-Bold", size: 16))
                 Spacer()
-                Button("Done") { showCheckOutPicker = false }
+                Button("Done") {
+                    if booking.checkOutDate == nil { booking.checkOutDate = booking.checkInDate ?? Date() }
+                    showCheckOutPicker = false
+                }
                     .font(.body.bold())
                     .foregroundColor(brandRed)
             }
@@ -547,7 +561,7 @@ struct DummyTicketHotelRouteDetailsView: View {
                     get: { booking.checkOutDate ?? booking.checkInDate ?? Date() },
                     set: { booking.checkOutDate = $0 }
                 ),
-                in: (booking.checkInDate ?? Date())...,
+                in: (booking.checkInDate ?? Date())...DummyTicketRules.travelDates().upperBound,
                 displayedComponents: .date
             )
             .datePickerStyle(.graphical)

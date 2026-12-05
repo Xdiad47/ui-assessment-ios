@@ -85,21 +85,46 @@ final class OrderDetailViewModel: ObservableObject {
     @Published var detail: OrderDetailData? = nil
     @Published var isLoading = false
     @Published var errorMessage: String? = nil
+    /// Attestation orders only: destination, purpose and pickup.
+    @Published var attestation: AttestationInfo? = nil
 
     private let service = OrdersAPIService.shared
+    private var reloadRequested = false
 
     func load(orderId: String) {
         guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
         Task {
-            defer { isLoading = false }
+            defer {
+                isLoading = false
+                if reloadRequested {
+                    reloadRequested = false
+                    load(orderId: orderId)
+                }
+            }
             do {
-                detail = try await service.fetchOrderDetail(orderId: orderId)
+                let loaded = try await service.fetchOrderDetail(orderId: orderId)
+                detail = loaded
+                if loaded.order.isAttestation && loaded.attestation == nil { loadAttestation(orderId: orderId) }
             } catch {
                 errorMessage = OrdersListViewModel.message(for: error)
             }
         }
+    }
+
+    /// Extra information only: if the call fails, the order details simply show without these rows.
+    private func loadAttestation(orderId: String) {
+        Task {
+            if let info = try? await service.fetchAttestation(orderId: orderId).attestation {
+                attestation = info
+            }
+        }
+    }
+
+    /// Loads again, even if a load that started earlier is still running.
+    func reload(orderId: String) {
+        if isLoading { reloadRequested = true } else { load(orderId: orderId) }
     }
 }
 
@@ -112,19 +137,31 @@ final class OrderStatusViewModel: ObservableObject {
     @Published var errorMessage: String? = nil
 
     private let service = OrdersAPIService.shared
+    private var reloadRequested = false
 
     func load(orderId: String) {
         guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
         Task {
-            defer { isLoading = false }
+            defer {
+                isLoading = false
+                if reloadRequested {
+                    reloadRequested = false
+                    load(orderId: orderId)
+                }
+            }
             do {
                 status = try await service.fetchOrderStatus(orderId: orderId)
             } catch {
                 errorMessage = OrdersListViewModel.message(for: error)
             }
         }
+    }
+
+    /// Loads again, even if a load that started earlier is still running.
+    func reload(orderId: String) {
+        if isLoading { reloadRequested = true } else { load(orderId: orderId) }
     }
 }
 
@@ -205,6 +242,14 @@ final class OrderContactsViewModel: ObservableObject {
 
 // MARK: - Raise Ticket (OrderRaiseTicketView)
 
+/// The optional file a customer attaches when raising a ticket. The bytes are read as soon as the file
+/// is picked (see OrderRaiseTicketView), so nothing depends on the picker's temporary access later.
+struct TicketAttachment {
+    let name: String
+    let data: Data
+    let mimeType: String
+}
+
 @MainActor
 final class OrderTicketsViewModel: ObservableObject {
     @Published var issues: [TicketIssueOption] = []
@@ -244,14 +289,21 @@ final class OrderTicketsViewModel: ObservableObject {
         }
     }
 
-    func submit(orderId: String, issueCode: String, description: String) {
+    func submit(orderId: String, issueCode: String, description: String, attachment: TicketAttachment? = nil) {
         guard !isSubmitting else { return }
         isSubmitting = true
         submitErrorMessage = nil
         Task {
             defer { isSubmitting = false }
             do {
-                let ticket = try await service.createTicket(orderId: orderId, issueCode: issueCode, description: description)
+                let ticket = try await service.createTicket(
+                    orderId: orderId,
+                    issueCode: issueCode,
+                    description: description,
+                    fileData: attachment?.data,
+                    fileName: attachment?.name,
+                    mimeType: attachment?.mimeType
+                )
                 tickets.insert(ticket, at: 0)
                 didSubmit = true
             } catch {

@@ -50,15 +50,10 @@ struct VideoTutorialsGridView: View {
     @State private var selectedQuery: String = ""
     @State private var navigateToSearch = false
     @State private var titleSize: CGSize = .zero
+    @StateObject private var newVideos = HomeNewVideosViewModel()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            NavigationLink(
-                destination: VideoSearchView(category: selectedTitle, query: selectedQuery),
-                isActive: $navigateToSearch
-            ) { EmptyView() }
-            .hidden()
-
             VStack(alignment: .leading, spacing: 6) {
                 Text("Video Tutorials")
                     .font(Font.custom("PlusJakartaSans-Bold", size: 18))
@@ -84,7 +79,11 @@ struct VideoTutorialsGridView: View {
                         selectedQuery = category.query
                         navigateToSearch = true
                     } label: {
-                        VideoTutorialTile(title: category.title, icon: category.icon)
+                        VideoTutorialTile(
+                            title: category.title,
+                            icon: category.icon,
+                            isNew: newVideos.newTileQueries.contains(category.query)
+                        )
                     }
                     .buttonStyle(NoHighlightButtonStyle())
                 }
@@ -93,12 +92,22 @@ struct VideoTutorialsGridView: View {
         .padding(20)
         .background(Color(red: 0.10, green: 0.11, blue: 0.11))
         .cornerRadius(30)
+        // Hidden link lives in a background, not as a child of the VStack above: as a child it
+        // took a slot in the 24pt-spaced stack and pushed the "Video Tutorials" title down by 24pt.
+        .background(
+            NavigationLink(
+                destination: VideoSearchView(category: selectedTitle, query: selectedQuery),
+                isActive: $navigateToSearch
+            ) { EmptyView() }
+            .hidden()
+        )
     }
 }
 
 private struct VideoTutorialTile: View {
     let title: String
     let icon: String
+    let isNew: Bool
 
     var body: some View {
         VStack(spacing: 8) {
@@ -112,6 +121,12 @@ private struct VideoTutorialTile: View {
                             .scaledToFit()
                             .frame(width: 28, height: 28)
                     )
+                    // NEW tag on the circle's upper-right edge, opposite the play badge.
+                    .overlay(alignment: .topTrailing) {
+                        if isNew {
+                            NewBadge().padding(.top, 2).padding(.trailing, 2)
+                        }
+                    }
 
                 Circle()
                     .fill(Color.white)

@@ -7,29 +7,10 @@ import SwiftUI
 // Features on this screen:
 // 1. Top navigation shell with back button, title, notification bell, and 5-step stepper:
 //    Route Details (1) -> Passenger Details (2) -> Additional Details (3) -> Review Booking (4, active) -> Payment (5).
-// 2. Flight Details card:
-//    - Dark header bar with white circular airplane badge and "Flight Details", "Air France • Economy"
-//    - Flight path layout with Departure code (e.g. DEL, 02:15 AM), center non-stop duration line,
-//      and Arrival code (e.g. CDG, 08:10 AM)
-// 3. Hotel Selection card:
-//    - Dark header bar with hotel badge and "Hotel Selection", "Hôtel Plaza Athénée Paris"
-//    - Luxury hotel room thumbnail (`hotel_review_photo`), room type ("Deluxe Junior Suite"),
-//      stay duration & nights (e.g. Oct 12 - Oct 16 (4 Nights)), and "Breakfast Included" badge
-// 4. Travelers card:
-//    - Dark header bar with travelers badge, "Travelers", traveler count (e.g. "2 Adults"), and "Edit" action
-//    - One row per real traveler: the lead passenger (booking.passengerName, always shown, "—" if not
-//      yet filled in) plus one row per booking.additionalPassengers entry actually added via
-//      "+ Add Passenger" on Personal Details — no fixed-count placeholder names, so a solo traveler
-//      shows exactly one row, not two
-// 5. Payment Summary card:
-//    - Solid red header banner titled "Payment Summary"
-//    - Breakdown: Flight Itinerary (₹ 24,000.00), Hotel Itinerary (₹ 24,000.00),
-//      GST & Convenience Fee (₹ 4,320.00), Eco-Tourism Tax (₹ 450.00)
-//    - TOTAL amount highlight (₹ 28,770.00)
-//    - Free cancellation advisory note box
-// 6. Footer Buttons:
-//    - PREVIOUS: pops back to DummyTicketBothAdditionalDetailsView
-//    - Process Payment: pushes DummyTicketPaymentView (Step 5)
+// 2. Flight Details, Hotel Selection and Travelers cards, then the Payment Summary: all from what
+//    the user entered and the server's prices. The Figma frame's sample airline, times, hotel name
+//    and extra taxes are not shown.
+// 3. Footer: PREVIOUS pops back; "Process Payment" creates the order, which is then opened.
 
 struct DummyTicketBothReviewBookingView: View {
     @Environment(\.presentationMode) private var presentationMode
@@ -45,21 +26,24 @@ struct DummyTicketBothReviewBookingView: View {
     private let flightLineColor = Color(red: 0.91, green: 0.74, blue: 0.72).opacity(0.5)
 
     // Dynamic or graceful fallback computed properties
-    private var departureCode: String {
-        let loc = booking.fromLocation.trimmingCharacters(in: .whitespaces)
-        if loc.isEmpty { return "DEL" }
-        return loc.count == 3 ? loc.uppercased() : String(loc.prefix(3)).uppercased()
-    }
+    private var departureCode: String { placeCode(booking.fromLocation) }
 
-    private var destinationCode: String {
-        let loc = booking.toLocation.trimmingCharacters(in: .whitespaces)
-        if loc.isEmpty { return "CDG" }
-        return loc.count == 3 ? loc.uppercased() : String(loc.prefix(3)).uppercased()
+    private var destinationCode: String { placeCode(booking.toLocation) }
+
+    private var cancellationNoteText: String {
+        let rest = "Post that, 1-night retention charges will apply."
+        guard let checkInDate = booking.checkInDate,
+              let cutoff = Calendar.current.date(byAdding: .day, value: -2, to: checkInDate) else {
+            return "Free cancellation available until 2 days before check-in. \(rest)"
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d, yyyy"
+        return "Free cancellation available until \(formatter.string(from: cutoff)). \(rest)"
     }
 
     private var hotelStayText: String {
         guard let checkIn = booking.checkInDate, let checkOut = booking.checkOutDate else {
-            return "Oct 12 - Oct 16 (4 Nights)"
+            return "—"
         }
         let formatter = DateFormatter()
         formatter.dateFormat = "MMM d"
@@ -102,17 +86,11 @@ struct DummyTicketBothReviewBookingView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                NavigationLink(
-                    destination: DummyTicketPaymentView().environmentObject(booking),
-                    isActive: $booking.showPayment
-                ) {
-                    EmptyView()
-                }
-                .hidden()
             }
             .ignoresSafeArea(edges: .vertical)
         }
         .navigationBarHidden(true)
+        .dummyOrderOutcome()
     }
 
     // MARK: - Header (back row + 5-step progress)
@@ -210,6 +188,7 @@ struct DummyTicketBothReviewBookingView: View {
             hotelSelectionCard
             travelersCard
             paymentSummaryCard
+            if booking.pricing == nil { DummyLoadingNotice() }
             navigationButtons
         }
         .padding(.horizontal, 16)
@@ -237,7 +216,7 @@ struct DummyTicketBothReviewBookingView: View {
                     Text("Flight Details")
                         .font(Font.custom("PlusJakartaSans-Bold", size: 16))
                         .foregroundColor(.white)
-                    Text("Air France • Economy")
+                    Text(booking.travelClass)
                         .font(Font.custom("Inter", size: 12))
                         .foregroundColor(.white.opacity(0.7))
                 }
@@ -253,10 +232,6 @@ struct DummyTicketBothReviewBookingView: View {
                     Text(departureCode)
                         .font(Font.custom("PlusJakartaSans-Bold", size: 20))
                         .foregroundColor(darkText)
-                    Text("02:15 AM")
-                        .font(Font.custom("Inter", size: 10).weight(.medium))
-                        .foregroundColor(Color(hex: "#5f5e5e"))
-                        .textCase(.uppercase)
                 }
                 .frame(minWidth: 50)
 
@@ -271,7 +246,7 @@ struct DummyTicketBothReviewBookingView: View {
                             .background(Color.white.padding(.horizontal, 4))
                     }
 
-                    Text("9h 25m • Non-stop")
+                    Text(booking.departureDateText)
                         .font(Font.custom("Inter", size: 9))
                         .foregroundColor(Color(hex: "#5f5e5e"))
                 }
@@ -281,16 +256,19 @@ struct DummyTicketBothReviewBookingView: View {
                     Text(destinationCode)
                         .font(Font.custom("PlusJakartaSans-Bold", size: 20))
                         .foregroundColor(darkText)
-                    Text("08:10 AM")
-                        .font(Font.custom("Inter", size: 10).weight(.medium))
-                        .foregroundColor(Color(hex: "#5f5e5e"))
-                        .textCase(.uppercase)
                 }
                 .frame(minWidth: 50)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 20)
             .background(Color.white)
+
+            if booking.selectedTripType != .oneWay {
+                DummyExtraLegsText()
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+                    .background(Color.white)
+            }
         }
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(strokeColor, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -314,7 +292,7 @@ struct DummyTicketBothReviewBookingView: View {
                     Text("Hotel Selection")
                         .font(Font.custom("PlusJakartaSans-Bold", size: 16))
                         .foregroundColor(.white)
-                    Text(booking.hotelCity.isEmpty ? "Hôtel Plaza Athénée Paris" : "Hotel Plaza \(booking.hotelCity)")
+                    Text("\(booking.hotelCategory) Hotel in \(placeCity(booking.hotelCity))")
                         .font(Font.custom("Inter", size: 12))
                         .foregroundColor(.white.opacity(0.7))
                 }
@@ -333,7 +311,7 @@ struct DummyTicketBothReviewBookingView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16))
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Deluxe Junior Suite")
+                    Text("\(booking.roomsCount) Room\(booking.roomsCount == 1 ? "" : "s") • \(booking.selectedStayType.rawValue)")
                         .font(Font.custom("Inter", size: 14).weight(.semibold))
                         .foregroundColor(darkText)
 
@@ -452,10 +430,12 @@ struct DummyTicketBothReviewBookingView: View {
                 .background(brandRed)
 
             VStack(spacing: 20) {
-                paymentRow(label: "Flight Itinerary", value: "₹ 24,000.00")
-                paymentRow(label: "Hotel Itinerary", value: "₹ 24,000.00")
-                paymentRow(label: "GST & Convenience Fee", value: "₹ 4,320.00")
-                paymentRow(label: "Eco-Tourism Tax", value: "₹ 450.00")
+                paymentRow(label: "Flight Itinerary", value: rupees(booking.quote?.flightFare))
+                paymentRow(label: "Hotel Itinerary", value: rupees(booking.quote?.hotelFare))
+                if let urgent = booking.quote?.urgentFee, urgent > 0 {
+                    paymentRow(label: "Urgent Processing", value: rupees(urgent))
+                }
+                paymentRow(label: "GST (\(booking.quote.map { "\($0.gstPercent)" } ?? "—")%)", value: rupees(booking.quote?.gst))
 
                 HStack(alignment: .firstTextBaseline) {
                     Text("TOTAL")
@@ -463,7 +443,7 @@ struct DummyTicketBothReviewBookingView: View {
                         .tracking(1.2)
                         .foregroundColor(.white)
                     Spacer()
-                    Text("₹28,770.00")
+                    Text(rupees(booking.quote?.total))
                         .font(Font.custom("Inter", size: 24).weight(.heavy))
                         .foregroundColor(.white)
                 }
@@ -478,8 +458,7 @@ struct DummyTicketBothReviewBookingView: View {
                         .padding(.top, 2)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Free cancellation available until Oct 22, 2023.")
-                        Text("Post that, 1-night retention charges will apply.")
+                        Text(cancellationNoteText)
                     }
                     .font(Font.custom("Inter", size: 11))
                     .foregroundColor(Color(hex: "#d4d4d4"))
@@ -528,9 +507,9 @@ struct DummyTicketBothReviewBookingView: View {
             }
             .buttonStyle(.plain)
 
-            Button(action: { booking.showPayment = true }) {
+            Button(action: { booking.placeOrder() }) {
                 HStack(spacing: 8) {
-                    Text("Process Payment")
+                    Text(booking.isSubmitting ? "Please wait…" : "Process Payment")
                         .font(Font.custom("Inter-Bold", size: 14))
                         .foregroundColor(.white)
                     Image(systemName: "arrow.right")
@@ -543,6 +522,7 @@ struct DummyTicketBothReviewBookingView: View {
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)
+            .disabled(booking.isSubmitting)
         }
         .padding(.top, 8)
     }

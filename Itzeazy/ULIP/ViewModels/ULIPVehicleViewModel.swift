@@ -3,14 +3,18 @@ import Combine
 
 class ULIPVehicleViewModel: ObservableObject {
 
-    // Which search tab is active (Vehicle / Chassis / Engine)
-    @Published var searchType: VehicleSearchType = .vehicle
-
-    // Input — forced to uppercase as the user types
-    @Published var vehicleNumber: String = "" {
+    // Inputs — forced to uppercase as the user types. ULIP no longer allows a lookup by
+    // vehicle number, so both chassis and engine number are required together.
+    @Published var chassisNumber: String = "" {
         didSet {
-            let uppercased = vehicleNumber.uppercased()
-            if vehicleNumber != uppercased { vehicleNumber = uppercased }
+            let uppercased = chassisNumber.uppercased()
+            if chassisNumber != uppercased { chassisNumber = uppercased }
+        }
+    }
+    @Published var engineNumber: String = "" {
+        didSet {
+            let uppercased = engineNumber.uppercased()
+            if engineNumber != uppercased { engineNumber = uppercased }
         }
     }
 
@@ -58,8 +62,12 @@ class ULIPVehicleViewModel: ObservableObject {
     }
 
     func search() {
-        let number = vehicleNumber.trimmingCharacters(in: .whitespaces)
-        guard !number.isEmpty else { return }
+        let chassis = chassisNumber.trimmingCharacters(in: .whitespaces)
+        let engine  = engineNumber.trimmingCharacters(in: .whitespaces)
+        guard !chassis.isEmpty, !engine.isEmpty else {
+            errorMessage = "Please enter both the chassis number and the engine number"
+            return
+        }
 
         Task { @MainActor in
             isLoading          = true
@@ -68,7 +76,11 @@ class ULIPVehicleViewModel: ObservableObject {
             challanInfoMessage = nil
 
             do {
-                let envelope = try await fetchBySearchType(number: number)
+                // TODO: placeholder until the backend's combined chassis + engine lookup contract is
+                //  confirmed (request path and fields not decided yet). For now this still uses the
+                //  existing chassis-only call (ulip/vahan/05), so `engine` is validated above but
+                //  NOT sent to the server.
+                let envelope = try await ULIPChassisService.shared.getChassisDetails(chassisNumber: chassis)
 
                 if let item = envelope.response?.first,
                    item.responseStatus == "SUCCESS",
@@ -77,8 +89,8 @@ class ULIPVehicleViewModel: ObservableObject {
                     var result = mapToVehicleSearchResult(data)
 
                     // Use registration number from response for challan lookup
-                    // (needed when searching by chassis/engine — the reg no differs from input)
-                    let regNo = nonEmpty(data.rcRegnNo) ?? number
+                    // (needed because searching by chassis/engine — the reg no differs from input)
+                    let regNo = nonEmpty(data.rcRegnNo) ?? chassis
                     if let challans = try? await fetchChallans(vehicleNumber: regNo) {
                         result = VehicleSearchResult(
                             registrationDetails: result.registrationDetails,
@@ -103,16 +115,9 @@ class ULIPVehicleViewModel: ObservableObject {
         }
     }
 
-    private func fetchBySearchType(number: String) async throws -> ULIPVehicleRCResponse {
-        switch searchType {
-        case .vehicle: return try await ULIPVehicleService.shared.getVehicleDetails(vehicleNumber: number)
-        case .chassis: return try await ULIPChassisService.shared.getChassisDetails(chassisNumber: number)
-        case .engine:  return try await ULIPEngineService.shared.getEngineDetails(engineNumber: number)
-        }
-    }
-
     func reset() {
-        vehicleNumber      = ""
+        chassisNumber      = ""
+        engineNumber       = ""
         searchResult       = nil
         errorMessage       = nil
         selectedChallanIDs = []
@@ -203,7 +208,7 @@ class ULIPVehicleViewModel: ObservableObject {
 
         return VehicleSearchResult(
             registrationDetails: VehicleRegistrationDetails(
-                vehicleNo:    nonEmpty(d.rcRegnNo)       ?? vehicleNumber,
+                vehicleNo:    nonEmpty(d.rcRegnNo)       ?? chassisNumber,
                 vehicleClass: vehicleClass,
                 maker:        nonEmpty(d.rcMakerDesc)    ?? "N/A",
                 model:        nonEmpty(d.rcMakerModel)   ?? "N/A",

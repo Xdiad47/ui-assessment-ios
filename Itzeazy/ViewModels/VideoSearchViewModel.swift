@@ -11,6 +11,9 @@ struct VideoSearchResult: Identifiable {
     let publishedAt: String
 
     var id: String { videoId }
+
+    /// Uploaded within the last `newVideoDays` days (see NewVideo.swift).
+    var isNew: Bool { isRecentUpload(publishedAt) }
 }
 
 enum VideoSearchUiState {
@@ -28,6 +31,19 @@ private extension VideoSearchItem {
             description: snippet.description.unescapingHTMLEntities(),
             thumbnailUrl: snippet.thumbnails.default?.url ?? "",
             publishedAt: snippet.publishedAt
+        )
+    }
+}
+
+private extension RecentUpload {
+    func toResult() -> VideoSearchResult {
+        VideoSearchResult(
+            videoId: videoId,
+            videoUrl: "https://youtu.be/\(videoId)",
+            title: title.unescapingHTMLEntities(),
+            description: "",
+            thumbnailUrl: "https://i.ytimg.com/vi/\(videoId)/mqdefault.jpg",
+            publishedAt: publishedAt
         )
     }
 }
@@ -57,6 +73,7 @@ final class VideoSearchViewModel: ObservableObject {
     @Published private(set) var uiState: VideoSearchUiState = .loading
 
     private let repository = YoutubeRepository()
+    private let recentUploads = RecentUploadsRepository()
     private var lastQuery: String?
 
     func search(query: String, maxResults: Int = 30) {
@@ -64,9 +81,18 @@ final class VideoSearchViewModel: ObservableObject {
         lastQuery = query
         uiState = .loading
         Task {
+            // The search answer is ranked by relevance and often misses a brand-new upload, so the
+            // channel's recent uploads (saved on the phone for 24 h) are added for this category.
+            async let uploads = recentUploads.recentUploads()
             do {
                 let response = try await repository.searchVideos(query: query, maxResults: maxResults)
-                uiState = .success(response.items.map { $0.toResult() })
+                let searched = response.items.map { $0.toResult() }
+                let known = Set(searched.map(\.videoId))
+                let fresh = (await uploads ?? [])
+                    .filter { CategoryKeywords.matches(query: query, title: $0.title) && !known.contains($0.videoId) }
+                    .map { $0.toResult() }
+                // Newest upload first.
+                uiState = .success((fresh + searched).sortedNewestFirst(by: { $0.publishedAt }))
             } catch {
                 uiState = .error(error.localizedDescription)
             }

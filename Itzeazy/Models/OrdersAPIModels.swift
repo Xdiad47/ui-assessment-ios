@@ -35,6 +35,10 @@ struct OrderSummary: Decodable, Identifiable {
     let placedAt: String
     let totalPrice: Int?
     let paymentStatus: String?
+    /// Dummy ticket orders only: the route or stay line, its label, and flight | hotel | both.
+    var travel: String? = nil
+    var travelLabel: String? = nil
+    var ticketType: String? = nil
 
     var id: String { orderId }
 
@@ -53,6 +57,24 @@ struct OrderSummary: Decodable, Identifiable {
             .joined(separator: " ")
     }
 
+    /// Challan, Degree certificate and Insurance never get a plan card. Same rules as Android.
+    var isPlanExcludedService: Bool {
+        matches("challan", code: "ch") || matches("degree", code: "deg") || matches("insurance", code: "ins")
+    }
+
+    var isAttestation: Bool { matches("attestation", code: "atst") }
+
+    var isDummyTicket: Bool { matches("dummy", code: "dmtk") }
+
+    /// Attestation and Dummy Tickets: the plan card has Buy Plan. Other services show the card alone.
+    var isBuyPlanService: Bool { !isPlanExcludedService && (isAttestation || isDummyTicket) }
+
+    private func matches(_ word: String, code: String) -> Bool {
+        let name = service.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = serviceCode.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.contains(word) || id.contains(word) || id == code || id.hasPrefix(code + "_")
+    }
+
     enum CodingKeys: String, CodingKey {
         case orderId = "order_id"
         case service
@@ -62,6 +84,9 @@ struct OrderSummary: Decodable, Identifiable {
         case placedAt = "placed_at"
         case totalPrice = "total_price"
         case paymentStatus = "payment_status"
+        case travel
+        case travelLabel = "travel_label"
+        case ticketType = "ticket_type"
     }
 }
 
@@ -96,6 +121,15 @@ struct OrderDetails: Decodable {
         case priceBreakup = "price_breakup"
         case totalPrice = "total_price"
     }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        city = (try? fields.decodeIfPresent(String.self, forKey: .city)) ?? ""
+        estimatedDelivery = (try? fields.decodeIfPresent(String.self, forKey: .estimatedDelivery)) ?? ""
+        visit = (try? fields.decodeIfPresent(String.self, forKey: .visit)) ?? ""
+        priceBreakup = (try? fields.decodeIfPresent([PriceBreakupItem].self, forKey: .priceBreakup)) ?? []
+        totalPrice = (try? fields.decodeIfPresent(Int.self, forKey: .totalPrice)) ?? 0
+    }
 }
 
 struct OrderPlan: Decodable, Identifiable {
@@ -111,6 +145,16 @@ struct OrderPlan: Decodable, Identifiable {
         case code, name, price, benefits
         case mostPopular = "most_popular"
         case purchasable
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        code = (try? fields.decodeIfPresent(String.self, forKey: .code)) ?? ""
+        name = (try? fields.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        price = (try? fields.decodeIfPresent(Int.self, forKey: .price)) ?? 0
+        benefits = (try? fields.decodeIfPresent([String].self, forKey: .benefits)) ?? []
+        mostPopular = (try? fields.decodeIfPresent(Bool.self, forKey: .mostPopular)) ?? false
+        purchasable = (try? fields.decodeIfPresent(Bool.self, forKey: .purchasable)) ?? true
     }
 }
 
@@ -148,27 +192,38 @@ struct OrderPaymentInfo: Decodable {
     let advance: PaymentLegInfo?
     let balance: PaymentLegInfo?
     let full: PaymentLegInfo?
+    var additionalPayments: [AdditionalPaymentInfo]? = nil
+    /// `paid` plus the paid additional payments: the website's "Total Paid".
+    var totalPaid: Int? = nil
 
     enum CodingKeys: String, CodingKey {
         case status, total, paid
         case walletUsed = "wallet_used"
         case mode, advance, balance, full
+        case additionalPayments = "additional_payments"
+        case totalPaid = "total_paid"
     }
 }
 
-extension OrderPaymentInfo {
-    /// The leg the user should pay next, if any — checked in `full`, `advance`, `balance` order,
-    /// the first one found that isn't already paid. Nil means there's nothing currently owed (e.g.
-    /// everything's paid). Screens use `leg.paid` / `leg.payableNow` to decide between showing a
-    /// "Paid" confirmation, an active "Pay Now" button, or a plain "Pending, not yet payable" state
-    /// — never inferring "paid" unless the leg itself says so.
-    var nextPayableLeg: (label: String, leg: PaymentLegInfo)? {
-        if let full, !full.paid { return ("Full Payment", full) }
-        if let advance, !advance.paid { return ("Advance Payment", advance) }
-        if let balance, !balance.paid { return ("Remaining Payment", balance) }
-        return nil
+/// One extra charge an admin added to an order.
+struct AdditionalPaymentInfo: Decodable {
+    var id: Int? = nil
+    var name: String? = nil
+    var remarks: String? = nil
+    var amount: Int? = nil
+    var payableNow: Bool? = nil
+    var paid: Bool? = nil
+    var paidAt: String? = nil
+    var receiptNo: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, remarks, amount, paid
+        case payableNow = "payable_now"
+        case paidAt = "paid_at"
+        case receiptNo = "receipt_no"
     }
 }
+
 
 // ASSUMPTION: the Order Details screen's redesigned "Order Details" dropdown (Figma node
 // 8514:2172) shows a per-order challan table + total + "price to pay including challan" — none of
@@ -202,18 +257,163 @@ struct ChallanInfo: Decodable {
     }
 }
 
+/// The object form of `amount_due`. Both fields optional so a missing one never fails the screen.
+private struct AmountDueObject: Decodable {
+    let type: String?
+    let amount: Int?
+}
+
+// MARK: - Attestation order — GET /attestations/{order_id}
+// Only the fields Order Details shows; the rest of the response is already on the order.
+
+struct AttestationOrderData: Decodable {
+    let attestation: AttestationInfo?
+}
+
+struct AttestationInfo: Decodable {
+    let documentLabel: String?
+    let destinationCountry: String?
+    let purpose: String?
+    let pickupCity: String?
+    let pickupLabel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case documentLabel = "document_label"
+        case destinationCountry = "destination_country"
+        case purpose
+        case pickupCity = "pickup_city"
+        case pickupLabel = "pickup_label"
+    }
+}
+
+// MARK: - What was booked (GET /orders/{id})
+
+struct LabelValue: Codable, Equatable {
+    var label: String? = nil
+    var value: String? = nil
+}
+
+struct ServiceDetailsInfo: Decodable {
+    var service: String? = nil
+    var items: [LabelValue]? = nil
+}
+
+struct AttestationAnswer: Codable, Equatable {
+    var id: String? = nil
+    var label: String? = nil
+    var value: String? = nil
+}
+
+struct AttestationDocumentDetail: Decodable {
+    var category: String? = nil
+    var document: String? = nil
+    var details: [AttestationAnswer]? = nil
+}
+
+struct AttestationOrderInfo: Decodable {
+    var destinationCountry: String? = nil
+    var purpose: String? = nil
+    var pickupCity: String? = nil
+    var pickupLabel: String? = nil
+    var documentLabel: String? = nil
+    var documents: [AttestationDocumentDetail]? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case destinationCountry = "destination_country"
+        case purpose
+        case pickupCity = "pickup_city"
+        case pickupLabel = "pickup_label"
+        case documentLabel = "document_label"
+        case documents
+    }
+}
+
+struct DummyRoute: Codable, Equatable {
+    var from: String? = nil
+    var to: String? = nil
+    var date: String? = nil
+}
+
+struct DummyFlight: Codable, Equatable {
+    var trip: String? = nil
+    var routes: [DummyRoute]? = nil
+    var returnDate: String? = nil
+    var travelClass: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case trip, routes
+        case returnDate = "return_date"
+        case travelClass = "travel_class"
+    }
+}
+
+struct DummyStay: Codable, Equatable {
+    var city: String? = nil
+    var checkIn: String? = nil
+    var checkOut: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case city
+        case checkIn = "check_in"
+        case checkOut = "check_out"
+    }
+}
+
+struct DummyHotel: Codable, Equatable {
+    var category: String? = nil
+    var stay: String? = nil
+    var rooms: Int? = nil
+    var guests: Int? = nil
+    var stays: [DummyStay]? = nil
+}
+
+struct DummyTicketInfo: Decodable {
+    var typeLabel: String? = nil
+    var travel: String? = nil
+    var travelLabel: String? = nil
+    var purpose: String? = nil
+    var contactEmail: String? = nil
+    var urgent: Bool? = nil
+    var flight: DummyFlight? = nil
+    var hotel: DummyHotel? = nil
+    var passengers: [String]? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case typeLabel = "type_label"
+        case travel
+        case travelLabel = "travel_label"
+        case purpose
+        case contactEmail = "contact_email"
+        case urgent, flight, hotel, passengers
+    }
+}
+
 struct OrderDetailData: Decodable {
     let order: OrderSummary
     let details: OrderDetails
     let plans: [OrderPlan]
     let selectedPlan: String?
     let quotationRequired: Bool
+    /// What is due now. The backend first sent a plain number, and now sends an object
+    /// `{"type": "full", "amount": 2399}` — both are read into this amount (see init below).
     let amountDue: Int?
+    /// "full", "advance", … — only present in the object form.
+    let amountDueType: String?
     let payment: OrderPaymentInfo
     let receiptURL: String?
     let challanInfo: ChallanInfo?
+    /// The same list as `payment.additionalPayments`; empty on most orders.
+    let additionalPayments: [AdditionalPaymentInfo]?
+    let attestation: AttestationOrderInfo?
+    let dummyTicket: DummyTicketInfo?
+    /// Other services (Passport, RTO, PAN ...): the booking answers.
+    let serviceDetails: ServiceDetailsInfo?
 
     enum CodingKeys: String, CodingKey {
+        case additionalPayments = "additional_payments"
+        case attestation
+        case dummyTicket = "dummy_ticket"
+        case serviceDetails = "service_details"
         case order, details, plans
         case selectedPlan = "selected_plan"
         case quotationRequired = "quotation_required"
@@ -227,13 +427,27 @@ struct OrderDetailData: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         order = try container.decode(OrderSummary.self, forKey: .order)
         details = try container.decode(OrderDetails.self, forKey: .details)
-        plans = try container.decode([OrderPlan].self, forKey: .plans)
+        plans = (try? container.decodeIfPresent([OrderPlan].self, forKey: .plans)) ?? []
         selectedPlan = try container.decodeIfPresent(String.self, forKey: .selectedPlan)
-        quotationRequired = try container.decode(Bool.self, forKey: .quotationRequired)
-        amountDue = try container.decodeIfPresent(Int.self, forKey: .amountDue)
+        quotationRequired = (try? container.decodeIfPresent(Bool.self, forKey: .quotationRequired)) ?? false
+        if let plainAmount = try? container.decodeIfPresent(Int.self, forKey: .amountDue) {
+            amountDue = plainAmount
+            amountDueType = nil
+        } else if let dueObject = try? container.decodeIfPresent(AmountDueObject.self, forKey: .amountDue) {
+            amountDue = dueObject.amount
+            amountDueType = dueObject.type
+        } else {
+            amountDue = nil
+            amountDueType = nil
+        }
         payment = try container.decode(OrderPaymentInfo.self, forKey: .payment)
         receiptURL = try container.decodeIfPresent(String.self, forKey: .receiptURL)
         challanInfo = (try? container.decodeIfPresent(ChallanInfo.self, forKey: .challanInfo)) ?? nil
+        // Extra information only: a shape the app doesn't know never fails the whole screen.
+        additionalPayments = (try? container.decodeIfPresent([AdditionalPaymentInfo].self, forKey: .additionalPayments)) ?? nil
+        attestation = (try? container.decodeIfPresent(AttestationOrderInfo.self, forKey: .attestation)) ?? nil
+        dummyTicket = (try? container.decodeIfPresent(DummyTicketInfo.self, forKey: .dummyTicket)) ?? nil
+        serviceDetails = (try? container.decodeIfPresent(ServiceDetailsInfo.self, forKey: .serviceDetails)) ?? nil
     }
 }
 
@@ -300,6 +514,8 @@ struct RTOFormEntry: Decodable, Identifiable {
 
 struct SampleFormEntry: Decodable, Identifiable {
     let name: String
+    /// Web link the "View" button opens. Optional: a form the backend sent without one just can't be opened.
+    let url: String?
     var id: String { name }
 }
 

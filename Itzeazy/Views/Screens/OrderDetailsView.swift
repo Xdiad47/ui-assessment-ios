@@ -12,19 +12,14 @@ import UIKit
 // on appear; `detail` is nil until that lands, so the price/payment sections show a loading
 // placeholder in the meantime rather than stale/fabricated numbers.
 //
-// The row list below the service card is 7 rows: Current Status, Order Details, Contact Matrix,
-// Raise Ticket, Order Timeline, Required Documents, Payment. In Figma every row shares the same
-// "accordion-collapsed" component name, but only "Order Details" and "Payment" actually behave like
-// an accordion (each has its own capture — nodes 8190:5247 and 8190:4063 — showing the collapsed row
-// AND its expanded content together with no header/status-bar chrome of its own) — Current Status,
-// Contact Matrix and Raise Ticket each have a full standalone screen capture with their own header,
-// so those three push a real screen instead; Order Timeline and Required Documents do too.
+// The row list below the service card is 6 rows: Current Status, Order Details, Raise Ticket, Order
+// Timeline, Required Documents, Contact Matrix. "Order Details" (Figma 9461:1466) is an accordion that
+// opens in place; the other five push a real screen. There is no separate "Payment" row any more.
 //
-// Payment: Figma's sample showed a fabricated "already paid" advance. Real data replaces that
-// entirely — both the "Amount to Pay" button in the Order Details accordion and the Payment
-// accordion itself read `OrderPaymentInfo.nextPayableLeg` (Models/OrdersAPIModels.swift), which only
-// ever reports "Paid" when a leg's own `paid` flag says so, and only shows an active Pay button when
-// `payable_now` says so — never inferred or assumed.
+// Payment: the bottom of the opened "Order Details" holds the Advance / Final / Total Paid rows and the
+// Additional Payment table (Views/Components/OrderPaymentRowsView.swift, Figma 9461:1960). Figma's
+// sample values are never shown — it reads the real `payment` object. Every Pay button starts the
+// Pine Labs flow (Payments/PaymentFlowController.swift). Same as the Android app.
 struct OrderDetailsView: View {
     let order: OrderSummary
 
@@ -32,11 +27,12 @@ struct OrderDetailsView: View {
     @EnvironmentObject private var tabBarState: TabBarState
     @EnvironmentObject private var userSession: UserSessionViewModel
     @StateObject private var viewModel = OrderDetailViewModel()
+    @ObservedObject private var paymentFlow = PaymentFlowController.shared
+    @State private var seenPaymentRevision = 0
 
     @State private var isOrderDetailsExpanded = false
-    @State private var isPaymentExpanded = false
     @State private var infoTab: InfoTab = .howItWorks
-    @State private var showComingSoonToast = false
+    @State private var toast: (icon: String, message: String)? = nil
 
     private enum InfoTab { case howItWorks, facilities }
 
@@ -52,6 +48,7 @@ struct OrderDetailsView: View {
 
     // Challan-based Order Details dropdown (Figma node 8514:2172)
     private let challanCellFill = Color(red: 0.878, green: 0.878, blue: 0.878)
+    private let orderTableGray = Color(red: 0.788, green: 0.788, blue: 0.788)      // #C9C9C9
     private let challanHeaderText = Color(red: 0.098, green: 0.110, blue: 0.114)
     private let challanValueDark = Color(red: 0.176, green: 0.216, blue: 0.282)
     private let challanValueMuted = Color(red: 0.290, green: 0.335, blue: 0.406)
@@ -62,9 +59,24 @@ struct OrderDetailsView: View {
 
     private func goBack() { presentationMode.wrappedValue.dismiss() }
 
+    private func showToast(_ icon: String, _ message: String) {
+        toast = (icon, message)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            if toast?.message == message { toast = nil }
+        }
+    }
+
     private func showComingSoon() {
-        showComingSoonToast = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { showComingSoonToast = false }
+        showToast("hourglass", "Coming soon! We're working hard to bring this to you.")
+    }
+
+    /// A column's Pay button: starts that stage's payment, or says it isn't due yet.
+    private func payIfDue(_ stage: PaymentStage, _ payableNow: Bool) {
+        if payableNow {
+            paymentFlow.pay(orderId: order.orderId, stage: stage)
+        } else {
+            showToast("info.circle.fill", "This payment isn't due yet.")
+        }
     }
 
     var body: some View {
@@ -81,21 +93,28 @@ struct OrderDetailsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                if showComingSoonToast {
+                if let toast {
                     VStack {
                         Spacer()
-                        ToastView(icon: "hourglass", message: "Coming soon! We're working hard to bring this to you.")
+                        ToastView(icon: toast.icon, message: toast.message)
                             .padding(.bottom, 24)
                     }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .ignoresSafeArea(.container, edges: .vertical)
-            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showComingSoonToast)
+            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: toast?.message)
         }
         .navigationBarHidden(true)
         .onAppear {
             if viewModel.detail == nil { viewModel.load(orderId: order.orderId) }
+            // Looks again at any payment of this order that had no final answer.
+            paymentFlow.recover(orderId: order.orderId)
+        }
+        .onReceive(paymentFlow.$orderChange) { change in
+            guard let change, change.orderId == order.orderId, change.revision != seenPaymentRevision else { return }
+            seenPaymentRevision = change.revision
+            viewModel.reload(orderId: order.orderId)
         }
     }
 
@@ -109,6 +128,11 @@ struct OrderDetailsView: View {
 
             serviceSummaryCard
                 .padding(.horizontal, 16)
+
+            if paymentFlow.pendingOrders.contains(order.orderId) {
+                PendingPaymentNotice { paymentFlow.showPending(orderId: order.orderId) }
+                    .padding(.horizontal, 16)
+            }
 
             if let errorMessage = viewModel.errorMessage, viewModel.detail == nil {
                 detailErrorCard(errorMessage)
@@ -235,8 +259,60 @@ struct OrderDetailsView: View {
 
     // MARK: - Accordion row list
 
+    // The rows read as one list while everything is closed. An opened section (Order Details or
+    // Order Details) is lifted out as its own card with a gap above and below, so it is easy to tell apart
+    // from its neighbours. Same as the Android app.
+    private enum ListRow: CaseIterable {
+        case currentStatus, orderDetails, raiseTicket, orderTimeline, requiredDocuments, contactMatrix
+    }
+
+    private func isOpen(_ listRow: ListRow) -> Bool {
+        switch listRow {
+        case .orderDetails: return isOrderDetailsExpanded
+        default: return false
+        }
+    }
+
+    /// The rows split into cards: each opened section alone, neighbouring closed rows together.
+    private var listGroups: [[ListRow]] {
+        var groups: [[ListRow]] = []
+        var closed: [ListRow] = []
+        for listRow in ListRow.allCases {
+            if isOpen(listRow) {
+                if !closed.isEmpty {
+                    groups.append(closed)
+                    closed = []
+                }
+                groups.append([listRow])
+            } else {
+                closed.append(listRow)
+            }
+        }
+        if !closed.isEmpty { groups.append(closed) }
+        return groups
+    }
+
     private var accordionList: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 14) {
+            ForEach(listGroups, id: \.self) { group in
+                let radius: CGFloat = group.contains(where: isOpen) ? 12 : 16
+                VStack(spacing: 0) {
+                    ForEach(group, id: \.self) { listRowView($0) }
+                }
+                // No white backdrop on the card itself: every row and every expanded block paints its
+                // own background.
+                .overlay(RoundedRectangle(cornerRadius: radius).stroke(strokeColor.opacity(0.4), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: radius))
+                .shadow(color: Color.black.opacity(0.08), radius: 4, x: 0, y: 2)
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder
+    private func listRowView(_ listRow: ListRow) -> some View {
+        switch listRow {
+        case .currentStatus:
             NavigationLink(
                 destination: OrderCurrentStatusView(order: order)
                     .environmentObject(tabBarState)
@@ -246,21 +322,14 @@ struct OrderDetailsView: View {
             }
             .buttonStyle(.plain)
 
+        case .orderDetails:
             orderDetailsAccordionRow
 
             if isOrderDetailsExpanded {
                 orderDetailsExpandedContent
             }
 
-            NavigationLink(
-                destination: OrderContactMatrixView(order: order)
-                    .environmentObject(tabBarState)
-                    .environmentObject(userSession)
-            ) {
-                row(icon: "order_ticket_icon", title: "Contact Matrix")
-            }
-            .buttonStyle(.plain)
-
+        case .raiseTicket:
             NavigationLink(
                 destination: OrderRaiseTicketView(order: order)
                     .environmentObject(tabBarState)
@@ -270,6 +339,7 @@ struct OrderDetailsView: View {
             }
             .buttonStyle(.plain)
 
+        case .orderTimeline:
             NavigationLink(
                 destination: OrderTimelineView(order: order)
                     .environmentObject(tabBarState)
@@ -279,6 +349,7 @@ struct OrderDetailsView: View {
             }
             .buttonStyle(.plain)
 
+        case .requiredDocuments:
             NavigationLink(
                 destination: OrderRequiredDocumentsView(order: order)
                     .environmentObject(tabBarState)
@@ -288,17 +359,16 @@ struct OrderDetailsView: View {
             }
             .buttonStyle(.plain)
 
-            paymentAccordionRow
-
-            if isPaymentExpanded {
-                paymentExpandedContent
+        case .contactMatrix:
+            NavigationLink(
+                destination: OrderContactMatrixView(order: order)
+                    .environmentObject(tabBarState)
+                    .environmentObject(userSession)
+            ) {
+                row(icon: "order_ticket_icon", title: "Contact Matrix")
             }
+            .buttonStyle(.plain)
         }
-        .background(Color.white)
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(strokeColor.opacity(0.4), lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .shadow(color: Color.black.opacity(0.08), radius: 4, x: 0, y: 2)
-        .padding(.horizontal, 16)
     }
 
     private func row(icon: String? = nil, title: String) -> some View {
@@ -339,13 +409,51 @@ struct OrderDetailsView: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(chevronGray)
-                    .rotationEffect(.degrees(isOrderDetailsExpanded ? 90 : 0))
+                    .rotationEffect(.degrees(isOrderDetailsExpanded ? -90 : 0))
             }
             .padding(16)
             .background(Color.white)
             .overlay(Rectangle().frame(height: 1).foregroundColor(dividerColor), alignment: .bottom)
         }
         .buttonStyle(.plain)
+    }
+
+    private func payColumn(first: Bool) {
+        guard let detail = viewModel.detail else { return }
+        let model = OrderPaymentSectionModel(payment: detail.payment)
+        if first {
+            payIfDue(model.advanceStage, model.advancePayableNow)
+        } else if !model.advance.isPaid {
+            // The final payment stays disabled until the advance payment is done.
+            showToast("info.circle.fill", "Please pay the advance payment first.")
+        } else {
+            payIfDue(.balance, model.remainingPayableNow)
+        }
+    }
+
+    /// An additional payment is started by its id alone; the server decides the amount.
+    private func payAdditional(_ extra: AdditionalPayment) {
+        if extra.payableNow {
+            paymentFlow.pay(orderId: order.orderId, stage: .additional, additionalPaymentId: extra.id)
+        } else {
+            showToast("info.circle.fill", "This payment isn't due yet.")
+        }
+    }
+
+    /// Advance / Final / Total Paid rows and the Additional Payment table (Figma 9461:1960).
+    @ViewBuilder
+    private func paymentRowsBlock(_ detail: OrderDetailData) -> some View {
+        VStack(spacing: 0) {
+            OrderPaymentRowsView(
+                model: OrderPaymentSectionModel(payment: detail.payment),
+                onPayAdvance: { payColumn(first: true) },
+                onPayRemaining: { payColumn(first: false) }
+            )
+            OrderAdditionalPaymentsView(
+                payments: AdditionalPayment.rows(detail.payment.additionalPayments ?? detail.additionalPayments),
+                onPayTap: payAdditional
+            )
+        }
     }
 
     // Orders whose backend response includes `challan_info` (RTO-type orders with associated
@@ -356,24 +464,13 @@ struct OrderDetailsView: View {
     @ViewBuilder
     private var orderDetailsExpandedContent: some View {
         if let detail = viewModel.detail {
-            if let challanInfo = detail.challanInfo, !challanInfo.challans.isEmpty {
-                challanOrderDetailsContent(detail: detail, challanInfo: challanInfo)
-            } else {
-                VStack(spacing: 0) {
-                    expandedRow(label: "City", value: detail.details.city.isEmpty ? "—" : detail.details.city)
-                    expandedRow(label: "Estimated Delivery Time", value: detail.details.estimatedDelivery)
-                    expandedRow(label: "Visit", value: detail.details.visit)
-
-                    ForEach(detail.details.priceBreakup) { item in
-                        expandedRow(label: item.label, value: "₹\(item.amount)")
-                    }
-
-                    expandedRow(label: "Total Price", value: "₹\(detail.details.totalPrice)", emphasized: true)
-
-                    payNextLegRow(detail.payment)
+            VStack(spacing: 0) {
+                if let challanInfo = detail.challanInfo, !challanInfo.challans.isEmpty {
+                    challanOrderDetailsContent(detail: detail, challanInfo: challanInfo)
+                } else {
+                    normalOrderDetailsContent(detail)
                 }
-                .background(Color(red: 0.961, green: 0.961, blue: 0.969))
-                .overlay(Rectangle().frame(height: 1).foregroundColor(dividerColor), alignment: .bottom)
+                paymentRowsBlock(detail)
             }
         } else {
             ProgressView()
@@ -384,19 +481,136 @@ struct OrderDetailsView: View {
         }
     }
 
+    // MARK: - Regular Order Details (Figma 9461:1514)
+    // A grey two-column table (City / Estimated Delivery Time / Visit, a white gap, then Price Breakup
+    // and Total price) and the plan card on a grey strip. The payment rows follow (paymentRowsBlock).
+
+    private func normalOrderDetailsContent(_ detail: OrderDetailData) -> some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                // Only what the API sent: an empty value has no row.
+                let rows = orderRows(detail)
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                    if index > 0 { infoSeparator() }
+                    infoRow(label: row.label, value: row.value)
+                }
+                if !rows.isEmpty { infoSeparator(height: 8) }
+
+                let hasPriceLines = !detail.details.priceBreakup.isEmpty || detail.details.totalPrice > 0
+                if hasPriceLines {
+                    priceBreakupRows(detail)
+                }
+                if detail.details.totalPrice > 0 {
+                    infoSeparator()
+                    infoRow(label: "Total price", values: ["₹\(detail.details.totalPrice)"], bold: true)
+                }
+                if hasPriceLines { infoSeparator(height: 8) }
+            }
+            .background(orderTableGray)
+
+            // PlanCardRules (PaymentColumnRules.swift) decides who sees the card and its button. The
+            // price and benefits are always the API's.
+            if detail.showsPlanCard, let plan = detail.cardPlan {
+                PlanInclusionLedgerCard(
+                    planName: plan.name.isEmpty ? plan.code : plan.name,
+                    inclusions: plan.benefits,
+                    isPurchasable: plan.purchasable,
+                    price: "₹\(plan.price)",
+                    showsBuyButton: detail.canBuyPlan,
+                    onBuyPlan: { paymentFlow.pay(orderId: order.orderId, stage: .premium) }
+                )
+                .padding(.horizontal, 11)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+                .background(orderTableGray)
+            }
+        }
+    }
+
+    /// City, delivery time and visit, then what was booked. A server that does not send the
+    /// attestation with the order yet is asked separately (see OrderDetailViewModel).
+    private func orderRows(_ detail: OrderDetailData) -> [BookingRow] {
+        var booked = detail.bookingRows
+        if detail.attestation == nil, let info = viewModel.attestation {
+            booked = attestationRows(AttestationOrderInfo(
+                destinationCountry: info.destinationCountry, purpose: info.purpose,
+                pickupCity: info.pickupCity, pickupLabel: info.pickupLabel, documentLabel: info.documentLabel
+            ))
+        }
+        let all = [
+            BookingRow(label: "City", value: detail.details.city),
+            BookingRow(label: "Estimated Delivery Time", value: detail.details.estimatedDelivery),
+            BookingRow(label: "Visit", value: detail.details.visit)
+        ] + booked
+        var seen = Set<BookingRow>()
+        return all.filter { !$0.value.isEmpty && seen.insert($0).inserted }
+    }
+
+    /// One price line when the order has a single price item, as drawn ("Duplicate RC : ₹4500"); an
+    /// order with several price items lists each of them in full in the value column.
+    @ViewBuilder
+    private func priceBreakupRows(_ detail: OrderDetailData) -> some View {
+        let items = detail.details.priceBreakup
+        if items.count > 1 {
+            infoRow(label: "Price Breakup", values: items.map { "\($0.label) : ₹\($0.amount)" })
+        } else {
+            infoRow(
+                label: "Price Breakup",
+                value: items.first.map { "\($0.label) : ₹\($0.amount)" }
+                    ?? "\(order.displayServiceName) : ₹\(detail.details.totalPrice)"
+            )
+        }
+    }
+
+    private func infoRow(label: String, value: String) -> some View {
+        infoRow(label: label, values: [value])
+    }
+
+    /// One row of the Order Details table: a regular label cell and a bold value cell, split by a
+    /// white line, in the design's 135 : 225 proportions.
+    private func infoRow(label: String, values: [String], bold: Bool = false) -> some View {
+        WeightedColumnsLayout(weights: [135.19, 226]) {
+            Text(label)
+                .font(Font.custom(bold ? "Inter-Bold" : "Inter", size: 12))
+                .foregroundColor(Color(red: 0.216, green: 0.255, blue: 0.318))      // #374151
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(.leading, 8)
+                .padding(.trailing, 9)
+                .padding(.top, 8)
+                .padding(.bottom, bold ? 16 : 8)
+                .overlay(Rectangle().fill(Color.white).frame(width: 1), alignment: .trailing)
+
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(values.enumerated()), id: \.offset) { _, value in
+                    Text(value)
+                        .font(Font.custom("Inter-Bold", size: 12))
+                        .foregroundColor(Color(red: 0.067, green: 0.094, blue: 0.153))  // #111827
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .padding(8)
+        }
+        .frame(minHeight: 32)
+    }
+
+    /// The white line (or wider gap) between the grey Order Details rows.
+    private func infoSeparator(height: CGFloat = 1) -> some View {
+        Rectangle().fill(Color.white).frame(height: height)
+    }
+
     // MARK: - Challan-based Order Details (Figma node 8514:2172)
 
     private func challanOrderDetailsContent(detail: OrderDetailData, challanInfo: ChallanInfo) -> some View {
         VStack(spacing: 8) {
             challanTable(challanInfo.challans)
 
-            if let plan = detail.plans.first(where: { $0.mostPopular }) ?? detail.plans.first {
+            if detail.showsPlanCard, let plan = detail.cardPlan {
                 planUpsellCard(plan)
             }
 
             challanTotalRow(challanInfo.totalChallanAmount)
 
-            challanPaymentFooter(challanInfo.priceToPayIncludingChallan)
+            challanPaymentFooter(challanInfo.priceToPayIncludingChallan, detail: detail)
         }
         .padding(.bottom, 8)
         .background(Color(red: 0.961, green: 0.961, blue: 0.969))
@@ -471,16 +685,16 @@ struct OrderDetailsView: View {
 
     // Figma shows one highlighted plan card (Premium) rather than the full 3-plan list — picks the
     // `most_popular` plan from the already-fetched `detail.plans`, falling back to the first plan if
-    // none is flagged. Per explicit instruction, the price shown is a fixed "₹ 4500", not
-    // `plan.price` — everything else here (name, benefits, purchasable) is live from the API.
-    private func planUpsellCard(_ plan: OrderPlan) -> some View {
+    // none is flagged. Name, price, benefits and purchasable are all the API's. This flat row is the
+    // challan layout's plan card; the regular layout uses PlanInclusionLedgerCard.
+    private func planUpsellCardContent(_ plan: OrderPlan) -> some View {
         HStack(spacing: 20) {
             VStack(alignment: .trailing, spacing: 2) {
                 Text(plan.name.uppercased())
                     .font(Font.custom("Inter-Bold", size: 9))
                     .tracking(0.45)
                     .foregroundColor(brandRed)
-                Text("₹ 4500")
+                Text("₹\(plan.price)")
                     .font(Font.custom("Inter-Bold", size: 14))
                     .tracking(-0.42)
                     .foregroundColor(planNameText)
@@ -516,7 +730,13 @@ struct OrderDetailsView: View {
         .padding(.horizontal, 17)
         .frame(height: 68)
         .frame(maxWidth: .infinity)
-        .background(challanCellFill)
+    }
+
+    // Challan layout (Figma node 8514:2172): flat gray row, edge-to-edge like the challan table
+    // above it — no rounding, no margin.
+    private func planUpsellCard(_ plan: OrderPlan) -> some View {
+        planUpsellCardContent(plan)
+            .background(challanCellFill)
     }
 
     private func challanTotalRow(_ total: Int) -> some View {
@@ -541,7 +761,7 @@ struct OrderDetailsView: View {
         }
     }
 
-    private func challanPaymentFooter(_ priceToPay: Int) -> some View {
+    private func challanPaymentFooter(_ priceToPay: Int, detail: OrderDetailData) -> some View {
         VStack(spacing: 12) {
             HStack {
                 Text("Price to pay including challan")
@@ -553,22 +773,25 @@ struct OrderDetailsView: View {
                     .foregroundColor(darkText)
             }
 
-            Button(action: showComingSoon) {
+            Button(action: { payDue(detail) }) {
                 HStack {
-                    Text("Pay now")
+                    Text(detail.payment.isFullyPaid ? "Paid ✓" : "Pay now")
                         .font(Font.custom("PlusJakartaSans-Bold", size: 14))
                         .foregroundColor(.white)
                     Spacer()
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(.white)
+                    if !detail.payment.isFullyPaid {
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(.white)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
-                .background(brandRed)
+                .background(detail.payment.isFullyPaid ? paidGreen : brandRed)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.plain)
+            .disabled(detail.payment.isFullyPaid)
         }
         .padding(.horizontal, 20)
         .padding(.top, 16)
@@ -576,218 +799,9 @@ struct OrderDetailsView: View {
         .background(challanCellFill)
     }
 
-    @ViewBuilder
-    private func payNextLegRow(_ payment: OrderPaymentInfo) -> some View {
-        if let next = payment.nextPayableLeg {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Amount to Pay")
-                        .font(Font.custom("Inter", size: 12))
-                        .foregroundColor(mutedText)
-                    Text("₹\(next.leg.amount) (\(next.label))")
-                        .font(Font.custom("Inter-ExtraBold", size: 18))
-                        .foregroundColor(darkText)
-                }
-
-                Spacer()
-
-                if next.leg.payableNow {
-                    Button(action: showComingSoon) {
-                        HStack(spacing: 4) {
-                            Text("Pay Now")
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 13, weight: .bold))
-                        }
-                        .font(Font.custom("Inter-Bold", size: 15))
-                        .foregroundColor(.white)
-                        .frame(width: 140, height: 48)
-                        .background(brandRed)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Text("Not payable yet")
-                        .font(Font.custom("Inter-Semi_Bold", size: 13))
-                        .foregroundColor(mutedText)
-                }
-            }
-            .padding(12)
-        } else {
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundColor(paidGreen)
-                Text("Fully paid")
-                    .font(Font.custom("Inter-Bold", size: 15))
-                    .foregroundColor(paidGreen)
-                Spacer()
-            }
-            .padding(12)
-        }
-    }
-
-    private func expandedRow(label: String, value: String, emphasized: Bool = false) -> some View {
-        HStack {
-            Text(label)
-                .font(Font.custom("Inter", size: 13))
-                .foregroundColor(mutedText)
-            Spacer()
-            Text(value)
-                .font(Font.custom("Inter-Bold", size: emphasized ? 15 : 13))
-                .foregroundColor(darkText)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .overlay(Rectangle().frame(height: 1).foregroundColor(.white), alignment: .bottom)
-    }
-
-    private var paymentAccordionRow: some View {
-        let payment = viewModel.detail?.payment
-        let isPaid = payment?.nextPayableLeg == nil && payment != nil
-        return Button(action: { withAnimation(.easeInOut(duration: 0.2)) { isPaymentExpanded.toggle() } }) {
-            HStack(spacing: 12) {
-                Image("order_credit_card_icon")
-                    .renderingMode(.template)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 20, height: 20)
-                    .foregroundColor(darkText)
-
-                Text("Payment")
-                    .font(Font.custom("Inter-Bold", size: 15))
-                    .foregroundColor(darkText)
-
-                Text(isPaid ? "Paid" : "Pending")
-                    .font(Font.custom("Inter", size: 10))
-                    .foregroundColor(isPaid ? paidGreen : mutedText)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color(red: 0.961, green: 0.961, blue: 0.969))
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
-
-                Spacer()
-
-                Text("₹ \(payment?.total ?? 0)")
-                    .font(Font.custom("Inter-Bold", size: 14))
-                    .foregroundColor(darkText)
-
-                Image(systemName: isPaymentExpanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(chevronGray)
-            }
-            .padding(16)
-            .background(Color.white)
-            .overlay(isPaymentExpanded ? Rectangle().frame(height: 1).foregroundColor(dividerColor) : nil, alignment: .bottom)
-        }
-        .buttonStyle(.plain)
-    }
-
-    // The old mock always rendered a 3-column Advance/Remaining/Total layout, since Figma's only
-    // sample was a split-payment order. The real reference order is mode "full" — no advance/balance
-    // split at all — so this renders differently depending on what the backend actually sent: a
-    // single-leg summary for "full" mode, or the 3-column breakdown when advance/balance legs are
-    // present. Paid/pending/payable states all come straight from PaymentLegInfo.paid /
-    // .payableNow — never inferred.
-    @ViewBuilder
-    private var paymentExpandedContent: some View {
-        if let payment = viewModel.detail?.payment {
-            VStack(spacing: 16) {
-                if payment.advance != nil || payment.balance != nil {
-                    HStack {
-                        columnHeader("Advance Payment")
-                        columnHeader("Remaining Payment")
-                        columnHeader("Total Paid")
-                    }
-
-                    HStack(alignment: .center) {
-                        legColumn(label: "Advance Payment", leg: payment.advance)
-                            .frame(maxWidth: .infinity)
-                        legColumn(label: "Remaining Payment", leg: payment.balance)
-                            .frame(maxWidth: .infinity)
-                        Text("₹ \(payment.paid)")
-                            .font(Font.custom("Inter-Bold", size: 12))
-                            .foregroundColor(darkText)
-                            .frame(maxWidth: .infinity)
-                    }
-                } else {
-                    legColumn(label: "Full Payment", leg: payment.full)
-                        .frame(maxWidth: .infinity)
-
-                    HStack {
-                        Text("Total Paid")
-                            .font(Font.custom("Inter", size: 12))
-                            .foregroundColor(mutedText)
-                        Spacer()
-                        Text("₹ \(payment.paid) / ₹ \(payment.total)")
-                            .font(Font.custom("Inter-Bold", size: 13))
-                            .foregroundColor(darkText)
-                    }
-                }
-            }
-            .padding(12)
-            .background(Color(red: 0.973, green: 0.973, blue: 0.973))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .padding(16)
-            .background(Color.white)
-        } else {
-            ProgressView()
-                .frame(maxWidth: .infinity)
-                .padding(24)
-                .background(Color.white)
-        }
-    }
-
-    @ViewBuilder
-    private func legColumn(label: String, leg: PaymentLegInfo?) -> some View {
-        VStack(spacing: 8) {
-            if let leg {
-                if leg.paid {
-                    HStack(spacing: 4) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 10))
-                            .foregroundColor(paidGreen)
-                        Text("Paid")
-                            .font(Font.custom("Inter-Bold", size: 12))
-                            .foregroundColor(paidGreen)
-                    }
-                } else {
-                    pendingBadge
-                    if leg.payableNow {
-                        Button(action: showComingSoon) {
-                            Text("Pay ₹\(leg.amount)")
-                                .font(Font.custom("Inter-Bold", size: 11))
-                                .foregroundColor(.white)
-                                .frame(width: 90, height: 36)
-                                .background(brandRed)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            } else {
-                Text("—")
-                    .font(Font.custom("Inter", size: 12))
-                    .foregroundColor(mutedText)
-            }
-        }
-    }
-
-    private var pendingBadge: some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(mutedText)
-                .frame(width: 8, height: 8)
-            Text("Pending")
-                .font(Font.custom("Inter-Bold", size: 12))
-                .foregroundColor(mutedText)
-        }
-    }
-
-    private func columnHeader(_ title: String) -> some View {
-        Text(title)
-            .font(Font.custom("Inter", size: 11))
-            .foregroundColor(mutedText)
-            .frame(maxWidth: .infinity)
-            .multilineTextAlignment(.center)
+    /// The general "Pay Now": whatever the order is waiting for (the backend decides the amount).
+    private func payDue(_ detail: OrderDetailData) {
+        paymentFlow.pay(orderId: order.orderId, stage: detail.payment.dueStage(amountDueType: detail.amountDueType))
     }
 
     // MARK: - Segmented control

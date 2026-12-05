@@ -8,29 +8,11 @@ import SwiftUI
 // Booking Summary card totaling both services' fees. NEXT continues to
 // DummyTicketBothPersonalDetailsView (Both's own step 2, node 3497:8738).
 //
-// Data honesty: the OUTBOUND route (booking.fromLocation/toLocation), TRAVEL DATE
-// (booking.departureDateText), hotel location (booking.hotelCity), CHECK-IN/CHECK-OUT dates
-// (booking.checkInDate/checkOutDate), and the guests/rooms line (booking.guestsCount/roomsCount —
-// whose defaults of 2/1 already match this exact Figma frame's own "2 Adults • 1 Room" sample) all
-// read live values already collected on the Initial screen. Airline/flight-number
-// ("IndiGo • 6E-2032"), the flight time range ("06:30 — 08:45"), baggage allowance, the hotel's own
-// property name ("The Oberoi Waterfront"), and check-in/check-out clock times (2:00 PM/11:00 AM —
-// which happens to match booking.estimatedArrivalTime's own already-established 2:00 PM default
-// elsewhere in this flow) have no live source anywhere in this app (no flight-search or
-// hotel-search step exists), so they stay as Figma's own fixed illustrative values, same treatment
-// every other screen in this flow already gives amounts/details with no live data source.
+// Everything shown is what the user entered, and prices come from the server. The Figma frame's
+// sample airline, flight times, baggage and hotel name are not shown: the order has no such data.
 //
-// "Edit Preferences" just dismisses back to the Initial screen — that's the only place BOTH's
-// hotel City/Check In/Check Out fields are actually editable, since (unlike the Hotel-only flow)
-// there's no separate Hotel Route Details screen in this combined flow.
-//
-// The Booking Summary's total was recomputed (₹499 + ₹499 + ₹180 = ₹1,178) rather than copied
-// verbatim — Figma's own printed total ("₹1,11,78") doesn't parse as any real amount, almost
-// certainly a copy/paste artifact in the design file. The ₹499-per-service fee matches the Hero
-// heading's own "Get Your Dummy Ticket At ₹499" pricing — a different, shallower number than the
-// Base Fare/GST amounts Flight's/Hotel's own Review Booking screens show further into the flow
-// (those represent the fake underlying booking cost printed on the ticket for visa proof; this is
-// Itzeazy's own service fee for generating it).
+// "Edit Preferences" just dismisses back to the Initial screen, where City / Check In / Check Out
+// are edited. Hotel category, stay type, rooms and guests are chosen here.
 
 struct DummyTicketBothRouteDetailsView: View {
     @Environment(\.presentationMode) private var presentationMode
@@ -44,14 +26,10 @@ struct DummyTicketBothRouteDetailsView: View {
     private let mutedGray = Color(red: 0.373, green: 0.369, blue: 0.369)
     private let dimText = Color(red: 0.714, green: 0.714, blue: 0.722)
     private let lightFill = Color(red: 0.953, green: 0.957, blue: 0.961)
-    private let confirmedGreen = Color(red: 0.086, green: 0.502, blue: 0.239)
 
-    // Fixed placeholder fees — see top comment for why these differ from Flight's/Hotel's own
-    // deeper Base Fare/GST amounts.
-    private let flightFee = "₹499"
-    private let hotelFee = "₹499"
-    private let taxesText = "₹180"
-    private let totalText = "₹1,178"
+    @State private var problem: String? = nil
+    @State private var showReturnPicker = false
+    @State private var showCategoryPicker = false
 
     private static let cardDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -61,12 +39,12 @@ struct DummyTicketBothRouteDetailsView: View {
 
     private var checkInDisplayText: String {
         guard let checkInDate = booking.checkInDate else { return "—" }
-        return "\(Self.cardDateFormatter.string(from: checkInDate)), 2:00 PM"
+        return Self.cardDateFormatter.string(from: checkInDate)
     }
 
     private var checkOutDisplayText: String {
         guard let checkOutDate = booking.checkOutDate else { return "—" }
-        return "\(Self.cardDateFormatter.string(from: checkOutDate)), 11:00 AM"
+        return Self.cardDateFormatter.string(from: checkOutDate)
     }
 
     private var guestsRoomsText: String {
@@ -81,20 +59,8 @@ struct DummyTicketBothRouteDetailsView: View {
         booking.toLocation.isEmpty ? "—" : booking.toLocation
     }
 
-    // Airport-code style for the Flight Selection card's own OUTBOUND line only ("DEL → BOM" in
-    // Figma) — matches the same deterministic first-three-letters-uppercased derivation
-    // DummyTicketPersonalDetailsView's own Flight Summary card already uses (no real IATA lookup
-    // exists upstream). The Booking Summary card below keeps the full city name via
-    // routeOriginText/routeDestinationText — that card isn't "Flight Selection," so it's out of
-    // scope for this.
-    private static func airportCode(for city: String) -> String {
-        let trimmed = city.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "—" }
-        return String(trimmed.prefix(3)).uppercased()
-    }
-
     private var outboundRouteCodeText: String {
-        "\(Self.airportCode(for: booking.fromLocation)) → \(Self.airportCode(for: booking.toLocation))"
+        "\(placeCode(booking.fromLocation)) → \(placeCode(booking.toLocation))"
     }
 
     var body: some View {
@@ -122,6 +88,19 @@ struct DummyTicketBothRouteDetailsView: View {
             .ignoresSafeArea(edges: .vertical)
         }
         .navigationBarHidden(true)
+        .dummyToast($problem)
+        .onAppear { booking.loadPricing() }
+        .sheet(isPresented: $showReturnPicker) {
+            DummyDateSheet(title: "Return Date", date: $booking.returnDate, range: DummyTicketRules.travelDates())
+        }
+        .sheet(isPresented: $showCategoryPicker) {
+            PickerSheetView(
+                title: "Hotel Category",
+                items: booking.choices.hotelCategories.map { IdentifiableString(value: $0) },
+                displayText: { $0.value },
+                onSelect: { booking.hotelCategory = $0.value }
+            )
+        }
     }
 
     // MARK: - Header (back row + 5-step progress)
@@ -220,6 +199,7 @@ struct DummyTicketBothRouteDetailsView: View {
             flightSelectionCard
             stayPreferencesCard
             bookingSummaryCard
+            if booking.pricing == nil { DummyLoadingNotice() }
             nextButton
         }
         .padding(.horizontal, 16)
@@ -257,7 +237,7 @@ struct DummyTicketBothRouteDetailsView: View {
                         Text(outboundRouteCodeText)
                             .font(Font.custom("PlusJakartaSans-Bold", size: 18))
                             .foregroundColor(darkText)
-                        Text("IndiGo • 6E-2032")
+                        Text("\(routeOriginText) → \(routeDestinationText)")
                             .font(Font.custom("Inter", size: 14))
                             .foregroundColor(mutedGray)
                     }
@@ -266,36 +246,17 @@ struct DummyTicketBothRouteDetailsView: View {
                         Text(booking.departureDateText)
                             .font(Font.custom("Inter-Bold", size: 14))
                             .foregroundColor(darkText)
-                        Text("06:30 — 08:45")
-                            .font(Font.custom("Inter", size: 14))
-                            .foregroundColor(mutedGray)
                     }
                 }
 
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(lightFill)
-                            .frame(width: 32, height: 32)
-                        Image(systemName: "bag.fill")
-                            .font(.system(size: 13))
-                            .foregroundColor(darkText)
+                if booking.selectedTripType == .roundTrip {
+                    Button(action: { showReturnPicker = true }) {
+                        stayDateBox(label: "RETURN DATE", value: booking.returnDateText)
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Checked-in Baggage")
-                            .font(Font.custom("Inter-Bold", size: 12))
-                            .foregroundColor(darkText)
-                        Text("15kg included")
-                            .font(Font.custom("Inter", size: 10))
-                            .foregroundColor(mutedGray)
-                    }
-                    Spacer()
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.system(size: 18))
-                        .foregroundColor(confirmedGreen)
+                    .buttonStyle(.plain)
                 }
-                .padding(12)
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(strokeColor.opacity(0.6), lineWidth: 0.6))
+
+                DummyFlightExtraFields()
             }
             .padding(24)
         }
@@ -329,23 +290,21 @@ struct DummyTicketBothRouteDetailsView: View {
                     .scaledToFill()
                     .frame(height: 160)
                     .clipped()
-
-                Text("HIGHLY RATED")
-                    .font(Font.custom("Inter-Bold", size: 10))
-                    .tracking(-0.5)
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 4)
-                    .background(brandRed.opacity(0.92))
-                    .clipShape(Capsule())
-                    .padding(12)
             }
 
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("The Oberoi Waterfront")
-                        .font(Font.custom("PlusJakartaSans-Bold", size: 16))
-                        .foregroundColor(darkText)
+                    Button(action: { showCategoryPicker = true }) {
+                        HStack(spacing: 6) {
+                            Text("\(booking.hotelCategory) Hotel")
+                                .font(Font.custom("PlusJakartaSans-Bold", size: 16))
+                                .foregroundColor(darkText)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(mutedGray)
+                        }
+                    }
+                    .buttonStyle(.plain)
                     HStack(spacing: 4) {
                         Image(systemName: "mappin.circle.fill")
                             .font(.system(size: 11))
@@ -360,6 +319,20 @@ struct DummyTicketBothRouteDetailsView: View {
                     stayDateBox(label: "CHECK-IN", value: checkInDisplayText)
                     stayDateBox(label: "CHECK-OUT", value: checkOutDisplayText)
                 }
+
+                Picker("Stay type", selection: $booking.selectedStayType) {
+                    ForEach(DummyTicketStayType.allCases) { type in
+                        Text(type.rawValue).tag(type)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Stepper("Rooms: \(booking.roomsCount)", value: $booking.roomsCount, in: 1...max(1, booking.limits.rooms))
+                    .font(Font.custom("Inter", size: 14))
+                    .foregroundColor(darkText)
+                Stepper("Guests: \(booking.guestsCount)", value: $booking.guestsCount, in: 1...max(1, booking.limits.guests))
+                    .font(Font.custom("Inter", size: 14))
+                    .foregroundColor(darkText)
 
                 HStack {
                     HStack(spacing: 8) {
@@ -416,15 +389,27 @@ struct DummyTicketBothRouteDetailsView: View {
                 .background(brandRed)
 
             VStack(spacing: 16) {
-                summaryRow(icon: "airplane", label: "FLIGHT", detail: "\(routeOriginText) → \(routeDestinationText)", price: flightFee)
-                summaryRow(icon: "bed.double.fill", label: "HOTEL", detail: booking.hotelCity.isEmpty ? "—" : booking.hotelCity, price: hotelFee)
+                summaryRow(icon: "airplane", label: "FLIGHT", detail: "\(routeOriginText) → \(routeDestinationText)", price: rupees(booking.quote?.flightFare))
+                summaryRow(icon: "bed.double.fill", label: "HOTEL", detail: booking.hotelCity.isEmpty ? "—" : booking.hotelCity, price: rupees(booking.quote?.hotelFare))
+
+                if let urgent = booking.quote?.urgentFee, urgent > 0 {
+                    HStack {
+                        Text("Urgent Processing")
+                            .font(Font.custom("Inter", size: 12))
+                            .foregroundColor(dimText)
+                        Spacer()
+                        Text(rupees(urgent))
+                            .font(Font.custom("Inter-Bold", size: 14))
+                            .foregroundColor(dimText)
+                    }
+                }
 
                 HStack {
                     Text("Taxes (GST)")
                         .font(Font.custom("Inter", size: 12))
                         .foregroundColor(dimText)
                     Spacer()
-                    Text(taxesText)
+                    Text(rupees(booking.quote?.gst))
                         .font(Font.custom("Inter-Bold", size: 14))
                         .foregroundColor(dimText)
                 }
@@ -437,7 +422,7 @@ struct DummyTicketBothRouteDetailsView: View {
                         .tracking(1.2)
                         .foregroundColor(.white)
                     Spacer()
-                    Text(totalText)
+                    Text(rupees(booking.quote?.total))
                         .font(Font.custom("Inter-Bold", size: 24))
                         .foregroundColor(brandRed)
                 }
@@ -481,7 +466,13 @@ struct DummyTicketBothRouteDetailsView: View {
     // MARK: - Next button
 
     private var nextButton: some View {
-        Button(action: { booking.showPersonalDetails = true }) {
+        Button(action: {
+            if let message = booking.tripProblem() {
+                problem = message
+            } else {
+                booking.showPersonalDetails = true
+            }
+        }) {
             HStack(spacing: 8) {
                 Text("NEXT")
                     .font(Font.custom("PlusJakartaSans-ExtraBold", size: 16))

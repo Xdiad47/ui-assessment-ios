@@ -37,6 +37,8 @@ struct DummyTicketInitialView: View {
     @State private var showDeparturePicker = false
     @State private var showCheckInPicker = false
     @State private var showCheckOutPicker = false
+    @State private var showReturnPicker = false
+    @State private var problem: String? = nil
     @FocusState private var focusedField: Field?
 
     private enum Field {
@@ -105,6 +107,11 @@ struct DummyTicketInitialView: View {
         // `.environmentObject(booking)` directly to its own `destination:` view instead (see the
         // NavigationLink just above, and the same pattern repeated on every screen after this one).
         .environmentObject(booking)
+        .dummyToast($problem)
+        .onAppear { booking.loadPricing() }
+        .sheet(isPresented: $showReturnPicker) {
+            DummyDateSheet(title: "Return Date", date: $booking.returnDate, range: DummyTicketRules.travelDates())
+        }
         .sheet(isPresented: $showDeparturePicker) {
             departureDatePickerSheet
                 .environmentObject(booking)
@@ -131,15 +138,6 @@ struct DummyTicketInitialView: View {
         }
         .onDisappear {
             tabBarState.isHidden = false
-        }
-        // Confirmation's "Back Home" button (booking.returnHome()) collapses every pushed screen's
-        // isActive flag back down to this one, then flips this flag once that's settled — at that
-        // point this view genuinely is back at the top of the stack, so calling dismiss() here (and
-        // only here) is well-defined and sends the user back to HomeView.
-        .onChange(of: booking.returnHomeRequested) { _, requested in
-            guard requested else { return }
-            booking.returnHomeRequested = false
-            presentationMode.wrappedValue.dismiss()
         }
     }
 
@@ -199,10 +197,11 @@ struct DummyTicketInitialView: View {
 
     private var heroContent: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // The price is the server's; until it has loaded, no price is shown.
             (
-                Text("Get Your Dummy\nTicket At ")
+                Text(booking.pricing == nil ? "Get Your Dummy\nTicket" : "Get Your Dummy\nTicket At ")
                     .foregroundColor(.white)
-                + Text("₹499")
+                + Text(booking.pricing.map { rupees(min($0.flightPrice, $0.hotelPrice)) } ?? "")
                     .foregroundColor(brandRed)
             )
             .font(Font.custom("PlusJakartaSans-ExtraBold", size: 24))
@@ -292,7 +291,7 @@ struct DummyTicketInitialView: View {
     private var tripTypeSelectors: some View {
         HStack(spacing: 24) {
             ForEach(DummyTicketTripType.allCases) { type in
-                Button(action: { booking.selectedTripType = type }) {
+                Button(action: { booking.selectTripType(type) }) {
                     HStack(spacing: 6) {
                         ZStack {
                             Circle()
@@ -338,14 +337,23 @@ struct DummyTicketInitialView: View {
                 .font(Font.custom("Inter", size: 14))
                 .focused($focusedField, equals: .from)
         }
+        .placeSuggestions($booking.fromLocation, isFocused: focusedField == .from, forHotel: false)
         fieldBlock(label: "TO") {
             TextField("Enter Destination City", text: $booking.toLocation)
                 .font(Font.custom("Inter", size: 14))
                 .focused($focusedField, equals: .to)
         }
+        .placeSuggestions($booking.toLocation, isFocused: focusedField == .to, forHotel: false)
         fieldBlock(label: "DEPARTURE") {
             dateButton(text: booking.departureDateText, isPlaceholder: booking.departureDate == nil) {
                 showDeparturePicker = true
+            }
+        }
+        if booking.selectedTripType == .roundTrip {
+            fieldBlock(label: "RETURN") {
+                dateButton(text: booking.returnDateText, isPlaceholder: booking.returnDate == nil) {
+                    showReturnPicker = true
+                }
             }
         }
     }
@@ -357,6 +365,7 @@ struct DummyTicketInitialView: View {
                 .font(Font.custom("Inter", size: 14))
                 .focused($focusedField, equals: .city)
         }
+        .placeSuggestions($booking.hotelCity, isFocused: focusedField == .city, forHotel: true)
         fieldBlock(label: "CHECK IN DATE") {
             dateButton(text: booking.checkInDateText, isPlaceholder: booking.checkInDate == nil) {
                 showCheckInPicker = true
@@ -415,6 +424,10 @@ struct DummyTicketInitialView: View {
     private var submitButton: some View {
         Button(action: {
             guard booking.isRouteDetailsSubmitEnabled else { return }
+            if let message = booking.entryProblem() {
+                problem = message
+                return
+            }
             booking.showRouteDetails = true
         }) {
             Text("BUY DUMMY TICKET")
@@ -458,7 +471,10 @@ struct DummyTicketInitialView: View {
                 Text("Departure Date")
                     .font(Font.custom("PlusJakartaSans-Bold", size: 16))
                 Spacer()
-                Button("Done") { showDeparturePicker = false }
+                Button("Done") {
+                    if booking.departureDate == nil { booking.departureDate = Date() }
+                    showDeparturePicker = false
+                }
                     .font(.body.bold())
                     .foregroundColor(brandRed)
             }
@@ -471,7 +487,7 @@ struct DummyTicketInitialView: View {
                     get: { booking.departureDate ?? Date() },
                     set: { booking.departureDate = $0 }
                 ),
-                in: Date()...,
+                in: DummyTicketRules.travelDates(),
                 displayedComponents: .date
             )
             .datePickerStyle(.graphical)
@@ -494,7 +510,10 @@ struct DummyTicketInitialView: View {
                 Text("Check In Date")
                     .font(Font.custom("PlusJakartaSans-Bold", size: 16))
                 Spacer()
-                Button("Done") { showCheckInPicker = false }
+                Button("Done") {
+                    if booking.checkInDate == nil { booking.checkInDate = Date() }
+                    showCheckInPicker = false
+                }
                     .font(.body.bold())
                     .foregroundColor(brandRed)
             }
@@ -507,7 +526,7 @@ struct DummyTicketInitialView: View {
                     get: { booking.checkInDate ?? Date() },
                     set: { booking.checkInDate = $0 }
                 ),
-                in: Date()...,
+                in: DummyTicketRules.travelDates(),
                 displayedComponents: .date
             )
             .datePickerStyle(.graphical)
@@ -528,7 +547,10 @@ struct DummyTicketInitialView: View {
                 Text("Check Out Date")
                     .font(Font.custom("PlusJakartaSans-Bold", size: 16))
                 Spacer()
-                Button("Done") { showCheckOutPicker = false }
+                Button("Done") {
+                    if booking.checkOutDate == nil { booking.checkOutDate = booking.checkInDate ?? Date() }
+                    showCheckOutPicker = false
+                }
                     .font(.body.bold())
                     .foregroundColor(brandRed)
             }
@@ -543,7 +565,7 @@ struct DummyTicketInitialView: View {
                     get: { booking.checkOutDate ?? booking.checkInDate ?? Date() },
                     set: { booking.checkOutDate = $0 }
                 ),
-                in: (booking.checkInDate ?? Date())...,
+                in: (booking.checkInDate ?? Date())...DummyTicketRules.travelDates().upperBound,
                 displayedComponents: .date
             )
             .datePickerStyle(.graphical)

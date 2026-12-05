@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - OrderRaiseTicketView
 // Figma: "Raise Ticket" (node 8190:4107, Issue dropdown 8190:5197) and "Tickets Raised" (populated
@@ -15,10 +16,10 @@ import UIKit
 //
 // Tickets Raised now shows real tickets for *this* order instead of the permanent empty state the
 // old mock used (that was a deliberate choice because Figma's populated sample used fake unrelated
-// orders and there was no submission backend — both reasons are gone now). The attachment zone still
-// shows the coming-soon toast: the reference's create-ticket curl never names a multipart field for
-// the optional file, and there's no in-app file picker yet (see OrdersAPIService.createTicket's doc
-// comment) — ticket submission itself works fully without one.
+// orders and there was no submission backend — both reasons are gone now). The attachment zone opens
+// the system file picker (JPG / PNG / PDF, max 10 MB) and the chosen file is sent with the ticket in
+// the multipart field `attachment` — the same as the Android app. A raised ticket that has an
+// attachment shows a "View Attachment" link in its table.
 struct OrderRaiseTicketView: View {
     let order: OrderSummary
 
@@ -32,7 +33,9 @@ struct OrderRaiseTicketView: View {
     @State private var selectedIssue: TicketIssueOption?
     @State private var isIssueExpanded = false
     @State private var descriptionText = ""
-    @State private var showComingSoonToast = false
+    @State private var attachment: TicketAttachment?
+    @State private var showFileImporter = false
+    @State private var attachmentErrorMessage: String?
     @State private var showSubmittedToast = false
 
     private enum RaiseTicketTab { case raiseTicket, ticketsRaised }
@@ -53,9 +56,41 @@ struct OrderRaiseTicketView: View {
 
     private func goBack() { presentationMode.wrappedValue.dismiss() }
 
-    private func showComingSoon() {
-        showComingSoonToast = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { showComingSoonToast = false }
+    private static let maxAttachmentBytes = 10 * 1024 * 1024
+
+    /// Reads the picked file right away (while the picker's temporary access is still open), checks
+    /// the 10 MB limit the screen promises, and keeps the bytes until the ticket is submitted.
+    private func handleFileImport(_ result: Result<URL, Error>) {
+        let url: URL
+        switch result {
+        case .success(let picked):
+            url = picked
+        case .failure(let error):
+            if (error as? CocoaError)?.code != .userCancelled {
+                attachmentErrorMessage = "Couldn't open that file. Please choose another one."
+            }
+            return
+        }
+
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard size <= Self.maxAttachmentBytes else {
+            attachmentErrorMessage = "That file is larger than 10 MB. Please choose a smaller one."
+            return
+        }
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+            attachmentErrorMessage = "Couldn't read that file. Please choose another one."
+            return
+        }
+        guard data.count <= Self.maxAttachmentBytes else {
+            attachmentErrorMessage = "That file is larger than 10 MB. Please choose a smaller one."
+            return
+        }
+
+        let mimeType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        attachment = TicketAttachment(name: url.lastPathComponent, data: data, mimeType: mimeType)
     }
 
     var body: some View {
@@ -74,15 +109,6 @@ struct OrderRaiseTicketView: View {
                     .onTapGesture { isDescriptionFocused = false }
                 }
 
-                if showComingSoonToast {
-                    VStack {
-                        Spacer()
-                        ToastView(icon: "hourglass", message: "Coming soon! We're working hard to bring this to you.")
-                            .padding(.bottom, 24)
-                    }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-
                 if showSubmittedToast {
                     VStack {
                         Spacer()
@@ -93,7 +119,6 @@ struct OrderRaiseTicketView: View {
                 }
             }
             .ignoresSafeArea(.container, edges: .vertical)
-            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showComingSoonToast)
             .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showSubmittedToast)
         }
         .navigationBarHidden(true)
@@ -115,10 +140,22 @@ struct OrderRaiseTicketView: View {
             viewModel.didSubmit = false
             selectedIssue = nil
             descriptionText = ""
+            attachment = nil
             isDescriptionFocused = false
             showSubmittedToast = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { showSubmittedToast = false }
             withAnimation { selectedTab = .ticketsRaised }
+        }
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.image, .pdf]) { result in
+            handleFileImport(result)
+        }
+        .alert("Attachment", isPresented: Binding(
+            get: { attachmentErrorMessage != nil },
+            set: { if !$0 { attachmentErrorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(attachmentErrorMessage ?? "")
         }
         .alert("Couldn't raise ticket", isPresented: Binding(
             get: { viewModel.submitErrorMessage != nil },
@@ -315,8 +352,57 @@ struct OrderRaiseTicketView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
+    @ViewBuilder
     private var attachmentZone: some View {
-        Button(action: showComingSoon) {
+        if let attachment {
+            attachedFileRow(attachment)
+        } else {
+            attachButton
+        }
+    }
+
+    private func attachedFileRow(_ attachment: TicketAttachment) -> some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: "paperclip")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(brandRed)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(attachment.name)
+                        .font(Font.custom("Inter-Semi_Bold", size: 13))
+                        .foregroundColor(darkText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Button(action: { showFileImporter = true }) {
+                        Text("Tap to change file")
+                            .font(Font.custom("Inter", size: 11))
+                            .foregroundColor(placeholderGray)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Button(action: { self.attachment = nil }) {
+                Text("✕ Remove")
+                    .font(Font.custom("Inter-Bold", size: 12))
+                    .foregroundColor(brandRed)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(red: 0.949, green: 0.957, blue: 0.969))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0.816, green: 0.835, blue: 0.867), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var attachButton: some View {
+        Button(action: { showFileImporter = true }) {
             VStack(spacing: 2) {
                 HStack(spacing: 8) {
                     Image(systemName: "paperclip")
@@ -344,7 +430,7 @@ struct OrderRaiseTicketView: View {
     private var submitButton: some View {
         Button(action: {
             guard let selectedIssue else { return }
-            viewModel.submit(orderId: order.orderId, issueCode: selectedIssue.code, description: descriptionText)
+            viewModel.submit(orderId: order.orderId, issueCode: selectedIssue.code, description: descriptionText, attachment: attachment)
         }) {
             HStack(spacing: 8) {
                 if viewModel.isSubmitting {
@@ -427,12 +513,41 @@ struct OrderRaiseTicketView: View {
                 ticketRow(label: "Order ID", value: order.orderId, showsDivider: true)
                 ticketRow(label: "Issue", value: ticket.issueLabel, showsDivider: true)
                 ticketRow(label: "Issue Description", value: ticket.description, showsDivider: true)
-                ticketRow(label: "Itzeazy Remarks", value: ticket.itzeazyRemarks ?? "—", showsDivider: false)
+                ticketRow(label: "Itzeazy Remarks", value: ticket.itzeazyRemarks ?? "—", showsDivider: attachmentLink(for: ticket) != nil)
+                if let link = attachmentLink(for: ticket) {
+                    ticketAttachmentRow(link)
+                }
             }
         }
         .background(Color.white)
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0.878, green: 0.886, blue: 0.894), lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    /// The ticket's uploaded file, only when the backend sent a real web link for it.
+    private func attachmentLink(for ticket: TicketEntry) -> URL? {
+        guard let raw = ticket.attachmentURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.lowercased().hasPrefix("http") else { return nil }
+        return URL(string: raw)
+    }
+
+    private func ticketAttachmentRow(_ url: URL) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            Text("Attachment")
+                .font(Font.custom("PlusJakartaSans-SemiBold", size: 11))
+                .foregroundColor(placeholderGray)
+                .frame(width: 120, alignment: .leading)
+                .padding(12)
+                .overlay(Rectangle().frame(width: 1).foregroundColor(tableStroke), alignment: .trailing)
+
+            Link(destination: url) {
+                Text("View Attachment ↗")
+                    .font(Font.custom("PlusJakartaSans-Bold", size: 12))
+                    .foregroundColor(brandRed)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+        }
     }
 
     private func ticketRow(label: String, value: String, showsDivider: Bool) -> some View {

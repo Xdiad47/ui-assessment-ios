@@ -13,4 +13,12 @@ final class TabBarState: ObservableObject {
     /// can jump straight to the Home tab without threading a callback through every initializer.
     /// Used by every "Book Service" button in the My Orders flow.
     var goHome: () -> Void = {}
+
+    /// Same idea as `goHome`, for the My Orders tab — used by the Dummy Tickets confirmation
+    /// screens' "My Bookings" button. Asks for login first, like tapping the My Orders tab does.
+    var goOrders: () -> Void = {}
+
+    /// A newly created order: MainTabView switches to My Orders, which opens it.
+    var openCreatedOrder: (String) -> Void = { _ in }
+    @Published var orderToOpen: String? = nil
 }

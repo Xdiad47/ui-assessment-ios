@@ -21,6 +21,19 @@ struct VideoSearchView: View {
 
     private var curated: [CuratedVideo] { CuratedVideos.forCategory(query) }
 
+    // Number of cards in the grid at the top of a category.
+    private let cardCount = 6
+
+    /// Recent uploads for this category go first in the card grid (newest first), pushing the last
+    /// hand-picked cards out. With no recent upload the grid is exactly the hand-picked list.
+    private func cardList(for videos: [VideoSearchResult]) -> [CuratedVideo] {
+        let fresh = videos.filter { $0.isNew }
+        let freshIds = Set(fresh.map(\.videoId))
+        let freshCards = fresh.map { CuratedVideo(title: $0.title, videoUrl: "https://youtu.be/\($0.videoId)") }
+        let handPicked = curated.filter { card in !(card.videoId.map(freshIds.contains) ?? false) }
+        return Array((freshCards + handPicked).prefix(cardCount))
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
             darkBg.ignoresSafeArea()
@@ -69,7 +82,9 @@ struct VideoSearchView: View {
                     Spacer()
 
                 case .success(let videos):
-                    if videos.isEmpty && curated.isEmpty {
+                    let cards = cardList(for: videos)
+                    let freshIds = Set(videos.filter { $0.isNew }.map(\.videoId))
+                    if videos.isEmpty && cards.isEmpty {
                         Spacer()
                         Text("No videos found for \(category)")
                             .font(Font.custom("Inter", size: 14))
@@ -78,8 +93,8 @@ struct VideoSearchView: View {
                     } else {
                         ScrollView(.vertical, showsIndicators: false) {
                             VStack(alignment: .leading, spacing: 0) {
-                                if !curated.isEmpty {
-                                    CuratedVideoGrid(videos: curated, primaryRed: primaryRed) { video in
+                                if !cards.isEmpty {
+                                    CuratedVideoGrid(videos: cards, newVideoIds: freshIds, primaryRed: primaryRed) { video in
                                         openPlayer(url: video.videoUrl, title: video.title)
                                     }
                                     .padding(.top, 16)
@@ -160,6 +175,7 @@ struct VideoSearchView: View {
 
 private struct CuratedVideoGrid: View {
     let videos: [CuratedVideo]
+    let newVideoIds: Set<String>
     let primaryRed: Color
     let onTap: (CuratedVideo) -> Void
 
@@ -177,7 +193,11 @@ private struct CuratedVideoGrid: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, rowItems in
                 HStack(spacing: 12) {
                     ForEach(Array(rowItems.enumerated()), id: \.offset) { _, video in
-                        CuratedVideoCard(video: video, primaryRed: primaryRed) { onTap(video) }
+                        CuratedVideoCard(
+                            video: video,
+                            isNew: video.videoId.map(newVideoIds.contains) ?? false,
+                            primaryRed: primaryRed
+                        ) { onTap(video) }
                             .frame(maxWidth: .infinity)
                     }
                     // Odd video count on the last row — Android adds a weight(1f) Spacer so the
@@ -194,6 +214,7 @@ private struct CuratedVideoGrid: View {
 // *** THE UPDATE IS IN THIS STRUCT ***
 private struct CuratedVideoCard: View {
     let video: CuratedVideo
+    let isNew: Bool
     let primaryRed: Color
     let onTap: () -> Void
 
@@ -241,6 +262,11 @@ private struct CuratedVideoCard: View {
                                 .frame(maxHeight: .infinity, alignment: .bottom)
                         }
                     )
+                    .overlay(alignment: .topLeading) {
+                        if isNew {
+                            NewBadge().padding(8)
+                        }
+                    }
                     // 4. Clip the visual overflow from contentMode: .fill
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(white: 0.91), lineWidth: 1))
@@ -291,6 +317,11 @@ private struct VideoResultCard: View {
                         )
                 }
                 .frame(width: 96, height: 64)
+                .overlay(alignment: .topLeading) {
+                    if video.isNew {
+                        NewBadge().padding(4)
+                    }
+                }
                 .clipShape(RoundedRectangle(cornerRadius: 12))
 
                 VStack(alignment: .leading, spacing: 2) {

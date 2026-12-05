@@ -27,6 +27,11 @@ struct MyOrdersView: View {
     @EnvironmentObject private var tabBarState: TabBarState
     @EnvironmentObject private var userSession: UserSessionViewModel
     @StateObject private var viewModel = OrdersListViewModel()
+    @ObservedObject private var paymentFlow = PaymentFlowController.shared
+    @State private var seenPaymentRevision = 0
+    /// An order just created from a booking screen, opened so the user can pay for it.
+    @State private var createdOrder: OrderSummary? = nil
+    @State private var createdOrderMessage: String? = nil
 
     private let pageFill = Color(red: 0.96, green: 0.96, blue: 0.96)
     private let strokeColor = Color(red: 0.72, green: 0.72, blue: 0.72)
@@ -60,8 +65,38 @@ struct MyOrdersView: View {
             .ignoresSafeArea(.container, edges: .vertical)
         }
         .navigationBarHidden(true)
+        .navigationDestination(isPresented: Binding(
+            get: { createdOrder != nil },
+            set: { if !$0 { createdOrder = nil } }
+        )) {
+            if let createdOrder {
+                OrderDetailsView(order: createdOrder)
+                    .environmentObject(tabBarState)
+                    .environmentObject(userSession)
+                    .dummyToast($createdOrderMessage)
+            }
+        }
+        .dummyToast($createdOrderMessage)
         .onAppear {
             if viewModel.orders.isEmpty { viewModel.loadFirstPage() }
+            openNewOrder()
+        }
+        .onReceive(paymentFlow.$orderChange) { change in
+            guard let change, change.revision != seenPaymentRevision else { return }
+            seenPaymentRevision = change.revision
+            if !viewModel.orders.isEmpty { Task { await viewModel.refresh() } }
+        }
+    }
+
+    private func openNewOrder() {
+        guard let orderId = tabBarState.orderToOpen else { return }
+        tabBarState.orderToOpen = nil
+        Task {
+            // If this fails the order is still at the top of the list.
+            if let detail = try? await OrdersAPIService.shared.fetchOrderDetail(orderId: orderId) {
+                createdOrder = detail.order
+            }
+            createdOrderMessage = "Order created. Tap Pay Now to pay."
         }
     }
 
@@ -173,6 +208,10 @@ struct MyOrdersView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
+                // Dummy ticket orders: the route or the stay dates, as the API words it.
+                if let travel = order.travel, !travel.isEmpty {
+                    orderInfoRow(label: order.travelLabel.flatMap { $0.isEmpty ? nil : $0 } ?? "Travel", value: travel)
+                }
                 orderInfoRow(label: "Order Status", value: order.status.label)
                 orderInfoRow(label: "Order Placed", value: order.placedAtDate.map(Self.cardDateFormatter.string(from:)) ?? order.placedAt)
                 orderInfoRow(label: "Total Price", value: "₹\(order.totalPrice ?? 0)")
@@ -201,29 +240,38 @@ struct MyOrdersView: View {
         .shadow(color: Color.black.opacity(0.08), radius: 4, x: 0, y: 0)
     }
 
-    // The old mock had a hand-picked photo per order (Duplicate RC/Visa/Passport). The real API's
-    // `service_image_url` is null in every sample seen so far — when it's present this loads it
-    // remotely; when it's absent this falls back to the same generic service-icon treatment already
-    // used for the dark summary card on Order Details, rather than guessing a stock photo the
-    // backend never actually sent.
+    // The server's `service_image_url` wins. Without one, the app's own picture for the service (as on
+    // Android), and the grey file icon for a service that has no picture.
     private func orderThumbnail(_ order: OrderSummary) -> some View {
         Group {
-            if let urlString = order.serviceImageURL, let url = URL(string: urlString) {
+            if let urlString = order.serviceImageURL, urlString.hasPrefix("http"), let url = URL(string: urlString) {
                 AsyncImage(url: url) { phase in
                     switch phase {
                     case .success(let image):
                         image.resizable().scaledToFill()
                     default:
-                        thumbnailPlaceholder
+                        bundledThumbnail(order)
                     }
                 }
             } else {
-                thumbnailPlaceholder
+                bundledThumbnail(order)
             }
         }
         .frame(width: 110, height: 71)
         .clipped()
         .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+
+    @ViewBuilder
+    private func bundledThumbnail(_ order: OrderSummary) -> some View {
+        if let name = orderThumbnailName(order) {
+            // The overlay keeps a filled picture from changing the box's size.
+            Color(red: 0.937, green: 0.937, blue: 0.937)
+                .overlay(Image(name).resizable().scaledToFill())
+                .clipped()
+        } else {
+            thumbnailPlaceholder
+        }
     }
 
     private var thumbnailPlaceholder: some View {

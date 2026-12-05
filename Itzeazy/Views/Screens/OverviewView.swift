@@ -6,6 +6,7 @@ struct OverviewView: View {
     @StateObject private var webLoginVM = WebLoginViewModel()
     @EnvironmentObject private var userSession: UserSessionViewModel
     @State private var naturalHeight: CGFloat = 0
+    @State private var showPayments = false
     let onBackToHome: (() -> Void)?
 
     private let backgroundColor = Color(red: 0.96, green: 0.96, blue: 0.96)
@@ -19,7 +20,11 @@ struct OverviewView: View {
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .top) {
-                // Web view destination for the four cards below — reached only once
+                // The "Payments" card opens the native All Payment screen; its Back returns here.
+                NavigationLink(destination: PaymentsView(), isActive: $showPayments) { EmptyView() }
+                    .hidden()
+
+                // Web view destination for the other cards below — reached only once
                 // WebLoginViewModel resolves a generate-web-login-token URL for the tapped card.
                 NavigationLink(
                     destination: CitizenServicesWebView(
@@ -85,7 +90,7 @@ struct OverviewView: View {
         case "My Order":
             webLoginVM.generateToken(urlString: "https://itzeazy.in/profile/allorders", title: "My Orders")
         case "Payments":
-            webLoginVM.generateToken(urlString: "https://itzeazy.in/profile/payment", title: "Payments")
+            showPayments = true
         case "Help & Support":
             webLoginVM.generateToken(urlString: "https://itzeazy.in/profile/help-n-support", title: "Help & Support")
         default:

@@ -13,10 +13,7 @@ import UIKit
 // sendEmailPDFCopy, sendWhatsAppCopy), so those need to live on the shared model too, not just the
 // passenger/contact fields carried over from Personal Details.
 //
-// The Urgent Processing toggle is the one genuinely interactive piece of pricing on this screen —
-// unlike the hardcoded base fare carried over from earlier steps, the Order Summary's "Urgent
-// Processing" line and Total Amount actually react to it, since that's the toggle's entire
-// purpose and leaving it inert would look broken.
+// Prices are the server's. Urgent Processing is off unless the user turns it on.
 //
 // Has real text input (Special Instructions), so it carries the same three keyboard fixes
 // DummyTicketInitialView/DummyTicketPersonalDetailsView needed: tap-outside-to-dismiss,
@@ -36,21 +33,12 @@ struct DummyTicketAdditionalDetailsView: View {
         case specialInstructions
     }
 
-    private let purposeOptions = ["Tourist", "Business", "Visa Application", "Other"]
-
     private let brandRed = Color(red: 1, green: 0, blue: 0)
     private let strokeColor = Color(red: 0.72, green: 0.72, blue: 0.72)
     private let darkCard = Color(red: 0.10, green: 0.11, blue: 0.11)
     private let darkText = Color(red: 0.10, green: 0.11, blue: 0.11)
     private let sectionLabelGray = Color(red: 0.373, green: 0.369, blue: 0.369)
     private let placeholderGray = Color(red: 0.42, green: 0.447, blue: 0.502)
-
-    // Base fare carried over unchanged from Route Details/Personal Details (₹825, incl. GST) —
-    // Urgent Processing is the only genuinely optional add-on on this screen, so it's the only
-    // piece of the total that's actually computed rather than a fixed mock number.
-    private let baseAmount = 825
-    private let urgentFee = 199
-    private var totalAmount: Int { baseAmount + (booking.isUrgentProcessing ? urgentFee : 0) }
 
     private var ticketTypeLabel: String {
         switch booking.selectedTripType {
@@ -97,10 +85,11 @@ struct DummyTicketAdditionalDetailsView: View {
             .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showComingSoonToast)
         }
         .navigationBarHidden(true)
+        .onAppear { booking.loadPricing() }
         .sheet(isPresented: $showPurposePicker) {
             PickerSheetView(
                 title: "Choose Travel Purpose",
-                items: purposeOptions.map { IdentifiableString(value: $0) },
+                items: booking.choices.purposes.map { IdentifiableString(value: $0) },
                 displayText: { $0.value },
                 onSelect: { booking.travelPurpose = $0.value }
             )
@@ -215,6 +204,7 @@ struct DummyTicketAdditionalDetailsView: View {
 
             formCard
             orderSummaryCard
+            if booking.pricing == nil { DummyLoadingNotice() }
             navigationButtons
         }
         .padding(.horizontal, 16)
@@ -259,9 +249,9 @@ struct DummyTicketAdditionalDetailsView: View {
 
             Button(action: { showPurposePicker = true }) {
                 HStack {
-                    Text(booking.travelPurpose ?? "Select Purpose")
+                    Text(booking.travelPurpose)
                         .font(Font.custom("Inter", size: 16).weight(.medium))
-                        .foregroundColor(booking.travelPurpose == nil ? placeholderGray : darkText)
+                        .foregroundColor(darkText)
                     Spacer()
                     Image(systemName: "chevron.down")
                         .font(.system(size: 12, weight: .semibold))
@@ -362,7 +352,7 @@ struct DummyTicketAdditionalDetailsView: View {
 
             Spacer(minLength: 8)
 
-            Text("+₹\(urgentFee)")
+            Text("+\(rupees(booking.pricing?.urgentPrice))")
                 .font(Font.custom("PlusJakartaSans-ExtraBold", size: 16))
                 .foregroundColor(brandRed)
         }
@@ -423,7 +413,7 @@ struct DummyTicketAdditionalDetailsView: View {
                             .foregroundColor(.white.opacity(0.85))
                     }
                     Spacer()
-                    Text("₹\(baseAmount)")
+                    Text(rupees(booking.quote?.flightFare))
                         .font(Font.custom("Inter-Bold", size: 14))
                         .foregroundColor(.white)
                 }
@@ -431,7 +421,7 @@ struct DummyTicketAdditionalDetailsView: View {
                 summaryRow(label: "Service Fee", value: "Included")
 
                 if booking.isUrgentProcessing {
-                    summaryRow(label: "Urgent Processing", value: "₹\(urgentFee)", labelColor: brandRed, valueColor: brandRed)
+                    summaryRow(label: "Urgent Processing", value: rupees(booking.quote?.urgentFee), labelColor: brandRed, valueColor: brandRed)
                 }
 
                 VStack(alignment: .trailing, spacing: 4) {
@@ -440,11 +430,11 @@ struct DummyTicketAdditionalDetailsView: View {
                             .font(Font.custom("Inter-Bold", size: 18))
                             .foregroundColor(.white)
                         Spacer()
-                        Text("₹\(totalAmount)")
+                        Text(rupees(booking.quote?.total))
                             .font(Font.custom("Inter-Bold", size: 24))
                             .foregroundColor(brandRed)
                     }
-                    Text("*GST included in final price")
+                    Text("*Total includes GST \(rupees(booking.quote?.gst))")
                         .font(Font.custom("Inter", size: 10).italic())
                         .foregroundColor(.white)
                 }

@@ -13,8 +13,10 @@ import SwiftUI
 //    carries its own blank_url/audio_aided_url, opened through the same generate-web-login-token +
 //    CitizenServicesWebView flow already used by ItzEazyWalletView (WebLoginViewModel). A form with
 //    no audio_aided_url (most of them, per the reference) only shows the Blank Form button.
-//  - Sample Forms' "View" button still shows the coming-soon toast — the reference's sample_forms
-//    entries only carry a `name`, no URL at all, so there's nothing real to open yet.
+//  - Sample Forms' "View" button opens the form's own `url` the same way (same as the Android app);
+//    a form with no link shows a "Link not available" message. The RTO Forms' "View Blank Form" /
+//    "View Audio Aided Form" buttons only appear when that form actually has the link.
+//  - The numbered document checklist is plain text, not tappable — same as Android.
 struct OrderRequiredDocumentsView: View {
     let order: OrderSummary
 
@@ -26,7 +28,7 @@ struct OrderRequiredDocumentsView: View {
     @StateObject private var webLoginVM = WebLoginViewModel()
 
     @State private var docsTab: DocsTab = .rtoForms
-    @State private var showComingSoonToast = false
+    @State private var showLinkUnavailableToast = false
 
     private enum DocsTab { case rtoForms, sampleForms }
 
@@ -35,16 +37,21 @@ struct OrderRequiredDocumentsView: View {
     private let darkText = Color(red: 0.102, green: 0.102, blue: 0.102)
     private let mutedText = Color(red: 0.420, green: 0.447, blue: 0.502)
     private let dividerColor = Color(red: 0.941, green: 0.941, blue: 0.941)
-    private let chevronGray = Color(red: 0.6, green: 0.6, blue: 0.6)
     private let strokeColor = Color(red: 0.72, green: 0.72, blue: 0.72)
     private let fieldBorder = Color(red: 0.898, green: 0.898, blue: 0.918)
     private let brandRed = Color.red
 
     private func goBack() { presentationMode.wrappedValue.dismiss() }
 
-    private func showComingSoon() {
-        showComingSoonToast = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { showComingSoonToast = false }
+    private func showLinkUnavailable() {
+        showLinkUnavailableToast = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { showLinkUnavailableToast = false }
+    }
+
+    /// A link counts only when it is not empty — the backend can send null or "".
+    private func usableLink(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
     }
 
     var body: some View {
@@ -61,17 +68,17 @@ struct OrderRequiredDocumentsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                if showComingSoonToast {
+                if showLinkUnavailableToast {
                     VStack {
                         Spacer()
-                        ToastView(icon: "hourglass", message: "Coming soon! We're working hard to bring this to you.")
+                        ToastView(icon: "exclamationmark.circle", message: "Link not available")
                             .padding(.bottom, 24)
                     }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .ignoresSafeArea(.container, edges: .vertical)
-            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showComingSoonToast)
+            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showLinkUnavailableToast)
         }
         .navigationBarHidden(true)
         .onAppear {
@@ -205,26 +212,19 @@ struct OrderRequiredDocumentsView: View {
     }
 
     private func docRow(number: Int, title: String, showsDivider: Bool) -> some View {
-        Button(action: showComingSoon) {
-            HStack(alignment: .top, spacing: 12) {
-                Text("\(number).")
-                    .font(Font.custom("Inter-Semi_Bold", size: 14))
-                    .foregroundColor(darkText)
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(number).")
+                .font(Font.custom("Inter-Semi_Bold", size: 14))
+                .foregroundColor(darkText)
 
-                Text(title)
-                    .font(Font.custom("Inter-Semi_Bold", size: 14))
-                    .foregroundColor(darkText)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(chevronGray)
-            }
-            .padding(.vertical, 16)
-            .overlay(showsDivider ? Rectangle().frame(height: 1).foregroundColor(dividerColor) : nil, alignment: .bottom)
+            Text(title)
+                .font(Font.custom("Inter-Semi_Bold", size: 14))
+                .foregroundColor(darkText)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 16)
+        .overlay(showsDivider ? Rectangle().frame(height: 1).foregroundColor(dividerColor) : nil, alignment: .bottom)
     }
 
     // MARK: - Segmented control
@@ -300,17 +300,15 @@ struct OrderRequiredDocumentsView: View {
                 .foregroundColor(darkText)
 
             HStack(spacing: 8) {
-                if let audioAidedURL = form.audioAidedURL {
+                if let audioAidedURL = usableLink(form.audioAidedURL) {
                     formButton(title: "View Audio Aided Form") {
-                        webLoginVM.generateToken(urlString: audioAidedURL, title: "\(form.name) — Audio Aided")
+                        webLoginVM.generateToken(urlString: audioAidedURL, title: "\(form.name) (Audio Aided)")
                     }
                 }
-                if let blankURL = form.blankURL {
+                if let blankURL = usableLink(form.blankURL) {
                     formButton(title: "View Blank Form") {
-                        webLoginVM.generateToken(urlString: blankURL, title: form.name)
+                        webLoginVM.generateToken(urlString: blankURL, title: "\(form.name) (Blank Form)")
                     }
-                } else {
-                    formButton(title: "View Blank Form", action: showComingSoon)
                 }
             }
         }
@@ -341,7 +339,7 @@ struct OrderRequiredDocumentsView: View {
                 if let forms = viewModel.documents?.sampleForms {
                     VStack(spacing: 0) {
                         ForEach(Array(forms.enumerated()), id: \.element.id) { index, form in
-                            sampleFormRow(form.name, showsDivider: index < forms.count - 1)
+                            sampleFormRow(form, showsDivider: index < forms.count - 1)
                         }
                     }
                 } else {
@@ -355,16 +353,22 @@ struct OrderRequiredDocumentsView: View {
         .shadow(color: Color.black.opacity(0.06), radius: 6, x: 0, y: 2)
     }
 
-    private func sampleFormRow(_ title: String, showsDivider: Bool) -> some View {
+    private func sampleFormRow(_ form: SampleFormEntry, showsDivider: Bool) -> some View {
         VStack(spacing: 0) {
             HStack {
-                Text(title)
+                Text(form.name)
                     .font(Font.custom("Inter-Bold", size: 15))
                     .foregroundColor(darkText)
 
                 Spacer()
 
-                Button(action: showComingSoon) {
+                Button(action: {
+                    if let link = usableLink(form.url) {
+                        webLoginVM.generateToken(urlString: link, title: form.name)
+                    } else {
+                        showLinkUnavailable()
+                    }
+                }) {
                     HStack(spacing: 8) {
                         Text("View")
                             .font(Font.custom("Inter-Semi_Bold", size: 13))

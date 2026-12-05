@@ -14,6 +14,10 @@ struct PlaylistVideo: Identifiable {
     let title: String
     let thumbnailURL: String
     let videoURL: String
+    /// Upload date (not the date it was added to the playlist) — drives the NEW tag.
+    var publishedAt: String? = nil
+
+    var isNew: Bool { isRecentUpload(publishedAt) }
 }
 
 struct PlaylistSection: Identifiable {
@@ -22,6 +26,8 @@ struct PlaylistSection: Identifiable {
     var videos: [PlaylistVideo] = []
     var isLoading: Bool = false
     var error: String? = nil
+
+    var hasNewVideo: Bool { videos.contains { $0.isNew } }
 }
 
 private struct PlaylistInfo {
@@ -86,7 +92,10 @@ final class VideoTutorialsViewModel: ObservableObject {
             for await (index, result) in group {
                 switch result {
                 case .success(let response):
-                    let videos = response.items.map { item in
+                    // Newest upload first, so a new video lands at the top of its playlist.
+                    let videos = response.items
+                        .sortedNewestFirst(by: { $0.contentDetails.videoPublishedAt })
+                        .map { item in
                         PlaylistVideo(
                             id: item.contentDetails.videoId,
                             title: item.snippet.title,
@@ -95,7 +104,8 @@ final class VideoTutorialsViewModel: ObservableObject {
                                 ?? item.snippet.thumbnails.default?.url
                                 ?? "",
                             videoURL: item.contentDetails.videoUrl
-                                ?? "https://youtu.be/\(item.contentDetails.videoId)"
+                                ?? "https://youtu.be/\(item.contentDetails.videoId)",
+                            publishedAt: item.contentDetails.videoPublishedAt
                         )
                     }
                     playlistSections[index].videos = videos

@@ -178,6 +178,7 @@ struct DummyTicketBothAdditionalDetailsView: View {
             estimatedArrivalCard
             deliveryMethodCard
             specialRequestsCard
+            DummyPurposeAndUrgent()
             termsAgreementRow
             navigationButtons
         }

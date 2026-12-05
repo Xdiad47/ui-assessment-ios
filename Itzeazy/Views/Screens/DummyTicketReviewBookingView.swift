@@ -4,8 +4,8 @@ import SwiftUI
 // Figma: "Review Booking" (node 3470:4107) — step 4 of 5 in the Dummy Tickets booking flow,
 // reached from DummyTicketAdditionalDetailsView's NEXT button. Pure read-only recap of everything
 // collected on steps 1-3 (no new input), so — unlike the two screens before it — this one has no
-// keyboard to fight with. "Process Payment" pushes DummyTicketPaymentView (step 5, the flow's
-// final screen).
+// keyboard to fight with. "Process Payment" creates the order, which is then opened; payment (step
+// 5) is started by the user from the order itself.
 //
 // Every card's "Edit" link now actually navigates: it calls DummyTicketBookingViewModel.editRoute()
 // or .editPersonal(), which flips every "show past this point" navigation flag on the shared model
@@ -28,13 +28,6 @@ struct DummyTicketReviewBookingView: View {
     private let captionGray = Color(red: 0.639, green: 0.639, blue: 0.639)
     private let mutedText = Color(red: 0.373, green: 0.369, blue: 0.369)
 
-    // Same fixed mock numbers as the earlier screens — Base Fare + GST bundled there as ₹825,
-    // broken out here to match this screen's own Figma line items exactly.
-    private let baseFare = 699
-    private let gst = 126
-    private let urgentFee = 199
-    private var totalAmount: Int { baseFare + gst + (booking.isUrgentProcessing ? urgentFee : 0) }
-
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .top) {
@@ -49,17 +42,11 @@ struct DummyTicketReviewBookingView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                NavigationLink(
-                    destination: DummyTicketPaymentView().environmentObject(booking),
-                    isActive: $booking.showPayment
-                ) {
-                    EmptyView()
-                }
-                .hidden()
             }
             .ignoresSafeArea(edges: .vertical)
         }
         .navigationBarHidden(true)
+        .dummyOrderOutcome()
     }
 
     // MARK: - Header (back row + 5-step progress)
@@ -158,6 +145,7 @@ struct DummyTicketReviewBookingView: View {
             contactDetailsCard
             servicesSelectedSection
             paymentSummaryCard
+            if booking.pricing == nil { DummyLoadingNotice() }
             navigationButtons
         }
         .padding(.horizontal, 16)
@@ -257,6 +245,8 @@ struct DummyTicketReviewBookingView: View {
 
                 labeledValue("ARRIVAL", booking.toLocation, alignment: .trailing)
             }
+
+            DummyExtraLegsText()
         }
     }
 
@@ -277,7 +267,7 @@ struct DummyTicketReviewBookingView: View {
             }
 
             HStack(alignment: .top, spacing: 16) {
-                smallLabeledValue("NATIONALITY", booking.nationality.name)
+                smallLabeledValue("NATIONALITY", booking.nationality)
                 smallLabeledValue("TRAVEL DATE", booking.departureDateText)
             }
         }
@@ -391,18 +381,18 @@ struct DummyTicketReviewBookingView: View {
                 .background(brandRed)
 
             VStack(spacing: 16) {
-                paymentRow(label: "Base Fare", value: "₹\(baseFare)")
+                paymentRow(label: "Base Fare", value: rupees(booking.quote?.flightFare))
                 if booking.isUrgentProcessing {
-                    paymentRow(label: "Urgent Fee", value: "₹\(urgentFee)")
+                    paymentRow(label: "Urgent Fee", value: rupees(booking.quote?.urgentFee))
                 }
-                paymentRow(label: "GST (18%)", value: "₹\(gst)")
+                paymentRow(label: "GST (\(booking.quote.map { "\($0.gstPercent)" } ?? "—")%)", value: rupees(booking.quote?.gst))
 
                 HStack(alignment: .firstTextBaseline) {
                     Text("TOTAL AMOUNT")
                         .font(Font.custom("Inter-Bold", size: 18))
                         .foregroundColor(.white)
                     Spacer()
-                    Text("₹\(totalAmount)")
+                    Text(rupees(booking.quote?.total))
                         .font(Font.custom("Inter-Bold", size: 22))
                         .foregroundColor(brandRed)
                 }
@@ -472,9 +462,9 @@ struct DummyTicketReviewBookingView: View {
             }
             .buttonStyle(.plain)
 
-            Button(action: { booking.showPayment = true }) {
+            Button(action: { booking.placeOrder() }) {
                 HStack(spacing: 8) {
-                    Text("Process Payment")
+                    Text(booking.isSubmitting ? "Please wait…" : "Process Payment")
                         .font(Font.custom("Inter-Bold", size: 14))
                         .foregroundColor(.white)
                     Image(systemName: "arrow.right")
@@ -487,6 +477,7 @@ struct DummyTicketReviewBookingView: View {
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)
+            .disabled(booking.isSubmitting)
         }
     }
 }

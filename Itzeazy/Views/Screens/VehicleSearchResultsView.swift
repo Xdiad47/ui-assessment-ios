@@ -6,9 +6,14 @@ struct VehicleSearchResultsView: View {
     @Environment(\.presentationMode) private var presentationMode
     @EnvironmentObject private var tabBarState: TabBarState
     @EnvironmentObject private var authGate: AuthGateController
-    @StateObject private var viewModel = ULIPVehicleViewModel()
+    @StateObject private var viewModel: ULIPVehicleViewModel
     @State private var selectedChallan: Challan? = nil
     @State private var navigateToProfile = false
+
+    // The view model can be injected so previews can show the loading / error / results states.
+    init(viewModel: @autoclosure @escaping () -> ULIPVehicleViewModel = ULIPVehicleViewModel()) {
+        _viewModel = StateObject(wrappedValue: viewModel())
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -41,8 +46,8 @@ struct VehicleSearchResultsView: View {
                 VStack(spacing: 0) {
                     vehicleNavHeader
                     VehicleSearchCardView(
-                        vehicleNo: $viewModel.vehicleNumber,
-                        searchType: $viewModel.searchType,
+                        chassisNo: $viewModel.chassisNumber,
+                        engineNo: $viewModel.engineNumber,
                         onCheckStatus: { viewModel.search() },
                         onReset: { viewModel.reset() },
                         isEmbedded: true
@@ -76,8 +81,8 @@ struct VehicleSearchResultsView: View {
                         VStack(spacing: 0) {
                             vehicleNavHeader
                             VehicleSearchCardView(
-                                vehicleNo: $viewModel.vehicleNumber,
-                                searchType: $viewModel.searchType,
+                                chassisNo: $viewModel.chassisNumber,
+                                engineNo: $viewModel.engineNumber,
                                 onCheckStatus: { viewModel.search() },
                                 onReset: { viewModel.reset() },
                                 isEmbedded: true
@@ -228,8 +233,8 @@ struct VehicleSearchResultsView: View {
                     VStack(spacing: 0) {
                         vehicleNavHeader
                         VehicleSearchCardView(
-                            vehicleNo: $viewModel.vehicleNumber,
-                            searchType: $viewModel.searchType,
+                            chassisNo: $viewModel.chassisNumber,
+                            engineNo: $viewModel.engineNumber,
                             onCheckStatus: { viewModel.search() },
                             onReset: { viewModel.reset() },
                             isEmbedded: true
@@ -346,8 +351,32 @@ struct RoundedCorner: Shape {
 }
 
 struct VehicleSearchResultsView_Previews: PreviewProvider {
-    static var previews: some View {
-        VehicleSearchResultsView()
+    private static func screen(_ configure: (ULIPVehicleViewModel) -> Void = { _ in }) -> some View {
+        let viewModel = ULIPVehicleViewModel()
+        configure(viewModel)
+        return VehicleSearchResultsView(viewModel: viewModel)
             .environmentObject(TabBarState())
+            .environmentObject(AuthGateController())
+    }
+
+    static var previews: some View {
+        Group {
+            screen()
+                .previewDisplayName("Initial — empty search")
+
+            screen { viewModel in
+                viewModel.chassisNumber = "MBJTYKL1SP188136"
+                viewModel.engineNumber = "62242"
+                viewModel.errorMessage = "We couldn't find a vehicle matching that chassis and engine number. Please double-check and try again."
+            }
+            .previewDisplayName("Error")
+
+            screen { viewModel in
+                viewModel.chassisNumber = "MBJTYKL1SP188136"
+                viewModel.engineNumber = "62242"
+                viewModel.searchResult = MockRepository.shared.getVehicleSearchResult()
+            }
+            .previewDisplayName("Results")
+        }
     }
 }

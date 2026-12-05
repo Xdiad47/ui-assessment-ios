@@ -24,6 +24,8 @@ extension CountryInfo {
 }
 
 struct CountrySearchSheet: View {
+    /// The countries listed; Attestation passes the ones the server offers.
+    var options: [CountryInfo] = countries
     let onSelect: (CountryInfo) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -38,8 +40,8 @@ struct CountrySearchSheet: View {
 
     private var results: [CountryInfo] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return countries }
-        return countries.filter { $0.name.localizedCaseInsensitiveContains(trimmed) }
+        guard !trimmed.isEmpty else { return options }
+        return options.filter { $0.name.localizedCaseInsensitiveContains(trimmed) }
     }
 
     var body: some View {

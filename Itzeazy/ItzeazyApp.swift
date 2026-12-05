@@ -12,6 +12,7 @@ struct ItzeazyApp: App {
     @StateObject private var tabBarState = TabBarState()
     @StateObject private var userSession = UserSessionViewModel()
     @State private var showSessionToast = false
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         UIScrollView.appearance().keyboardDismissMode = .onDrag
@@ -70,8 +71,22 @@ struct ItzeazyApp: App {
             .onChange(of: isLoggedIn) { _, loggedIn in
                 if loggedIn {
                     userSession.fetchUserProfile()
+                    // Payments the signed-in user started earlier are checked again.
+                    PaymentFlowController.shared.enteredForeground()
                 } else {
                     userSession.clearUser()
+                }
+            }
+            .task {
+                PaymentWindowPresenter.shared.attach(to: PaymentFlowController.shared)
+                PaymentFlowController.shared.enteredForeground()
+            }
+            // The payment flow only asks the server while the app is visible.
+            .onChange(of: scenePhase) { _, phase in
+                switch phase {
+                case .active: PaymentFlowController.shared.enteredForeground()
+                case .background: PaymentFlowController.shared.enteredBackground()
+                default: break
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .itzeazyUnauthorized)) { _ in

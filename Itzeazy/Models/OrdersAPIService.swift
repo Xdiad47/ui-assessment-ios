@@ -86,6 +86,16 @@ final class OrdersAPIService {
         return data
     }
 
+    func fetchAttestation(orderId: String) async throws -> AttestationOrderData {
+        let token = try requireToken()
+        let response: APIEnvelope<AttestationOrderData> = try await api.get(
+            endpoint: "attestations/\(orderId)",
+            token: token
+        )
+        guard let data = response.data else { throw ItzeazyAPIError.decodingError }
+        return data
+    }
+
     func fetchOrderPayment(orderId: String) async throws -> OrderPaymentData {
         let token = try requireToken()
         let response: APIEnvelope<OrderPaymentData> = try await api.get(
@@ -114,10 +124,8 @@ final class OrdersAPIService {
         return response.data?.items ?? []
     }
 
-    /// `fileField`'s real multipart field name isn't in the reference (the curl sample never
-    /// attaches a file), so it's an unconfirmed guess — moot for now since OrderRaiseTicketView has
-    /// no attachment picker UI yet and always calls this with fileData: nil. Wired here so adding a
-    /// real attachment picker later is a UI-only change.
+    /// The optional attachment goes in the multipart field `attachment` — the same field name the
+    /// Android app sends to POST /tickets.
     func createTicket(
         orderId: String,
         issueCode: String,

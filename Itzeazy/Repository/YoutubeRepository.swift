@@ -13,10 +13,7 @@ final class YoutubeRepository {
         var components = URLComponents(string: baseURL)!
         components.queryItems = [URLQueryItem(name: "playlistId", value: playlistId)]
         guard let url = components.url else { throw URLError(.badURL) }
-        let (data, _) = try await session.data(from: url)
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try decoder.decode(YoutubePlaylistResponse.self, from: data)
+        return try await cachedDecode(url, as: YoutubePlaylistResponse.self)
     }
 
     private let searchURL = AppEnvironment.current.baseURL + "youtube/search/videos"
@@ -30,9 +27,17 @@ final class YoutubeRepository {
             URLQueryItem(name: "maxResults", value: String(maxResults))
         ]
         guard let url = components.url else { throw URLError(.badURL) }
-        let (data, _) = try await session.data(from: url)
+        return try await cachedDecode(url, as: VideoSearchResponse.self)
+    }
+
+    /// Answers are saved on the phone for 24 hours — see YoutubeResponseCache. A search costs about
+    /// 100 YouTube quota units and a playlist call about 1, so this keeps usage low.
+    private func cachedDecode<T: Decodable>(_ url: URL, as type: T.Type) async throws -> T {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try decoder.decode(VideoSearchResponse.self, from: data)
+        let data = try await YoutubeResponseCache.shared.data(for: url, session: session) { data in
+            _ = try decoder.decode(T.self, from: data)
+        }
+        return try decoder.decode(T.self, from: data)
     }
 }

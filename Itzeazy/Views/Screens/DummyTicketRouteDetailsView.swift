@@ -18,21 +18,14 @@ struct DummyTicketRouteDetailsView: View {
     @Environment(\.presentationMode) private var presentationMode
     @EnvironmentObject private var tabBarState: TabBarState
     @EnvironmentObject private var booking: DummyTicketBookingViewModel
-    @State private var showComingSoonToast = false
+    @State private var problem: String? = nil
+    @State private var showReturnPicker = false
 
     private let brandRed = Color(red: 1, green: 0, blue: 0)
     private let strokeColor = Color(red: 0.72, green: 0.72, blue: 0.72)
     private let mutedGray = Color(red: 0.42, green: 0.447, blue: 0.502)
     private let darkText = Color(red: 0.10, green: 0.11, blue: 0.11)
     private let dimText = Color(red: 0.635, green: 0.635, blue: 0.635)
-
-    // Base fare / GST / total are fixed placeholder amounts — no live fare engine exists yet for
-    // a "dummy ticket." Kept as the Figma mock's own exact numbers rather than deriving GST from
-    // the base fare (699 * 0.18 = 125.82), since that rounding is the design's own choice, not a
-    // formula this screen should silently recompute differently.
-    private let baseFare = "₹699.00"
-    private let gst = "₹126.00"
-    private let totalAmount = "₹825.00"
 
     var body: some View {
         GeometryReader { proxy in
@@ -51,15 +44,6 @@ struct DummyTicketRouteDetailsView: View {
                     .frame(maxHeight: .infinity)
                 }
 
-                if showComingSoonToast {
-                    VStack {
-                        Spacer()
-                        ToastView(icon: "hourglass", message: "Coming soon! We're working hard to bring this to you.")
-                            .padding(.bottom, 24)
-                    }
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-
                 NavigationLink(
                     destination: DummyTicketPersonalDetailsView().environmentObject(booking),
                     isActive: $booking.showPersonalDetails
@@ -72,14 +56,13 @@ struct DummyTicketRouteDetailsView: View {
             // unscoped call (which defaults to ALL regions, including left/right) risks throwing
             // off the ScrollView's calculated height, particularly in landscape.
             .ignoresSafeArea(edges: .vertical)
-            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showComingSoonToast)
         }
         .navigationBarHidden(true)
-    }
-
-    private func showComingSoon() {
-        showComingSoonToast = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { showComingSoonToast = false }
+        .dummyToast($problem)
+        .onAppear { booking.loadPricing() }
+        .sheet(isPresented: $showReturnPicker) {
+            DummyDateSheet(title: "Return Date", date: $booking.returnDate, range: DummyTicketRules.travelDates())
+        }
     }
 
     // MARK: - Header (back row + 5-step progress)
@@ -191,6 +174,7 @@ struct DummyTicketRouteDetailsView: View {
 
             routeFormCard
             flightSummaryCard
+            if booking.pricing == nil { DummyLoadingNotice() }
             trustBadge
             nextButton
         }
@@ -214,7 +198,7 @@ struct DummyTicketRouteDetailsView: View {
 
     private func tripTypeButton(_ type: DummyTicketTripType, label: String, icon: String) -> some View {
         let isSelected = booking.selectedTripType == type
-        return Button(action: { booking.selectedTripType = type }) {
+        return Button(action: { booking.selectTripType(type) }) {
             VStack(spacing: 6) {
                 Image(systemName: icon)
                     .font(.system(size: 16))
@@ -243,17 +227,18 @@ struct DummyTicketRouteDetailsView: View {
             recapField(label: "DESTINATION CITY", value: booking.toLocation, icon: "paperplane.fill")
             recapField(label: "DEPARTURE DATE", value: booking.departureDateText, icon: "calendar")
 
-            Button(action: showComingSoon) {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 12, weight: .bold))
-                    Text("Add More Routes")
-                        .font(Font.custom("PlusJakartaSans-Bold", size: 12))
+            if booking.selectedTripType == .roundTrip {
+                Button(action: { showReturnPicker = true }) {
+                    recapField(
+                        label: "RETURN DATE",
+                        value: booking.returnDate == nil ? "" : booking.returnDateText,
+                        icon: "calendar"
+                    )
                 }
-                .foregroundColor(brandRed)
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
-            .frame(maxWidth: .infinity, alignment: .trailing)
+
+            DummyFlightExtraFields()
         }
         .padding(20)
         .background(Color(red: 0.976, green: 0.980, blue: 0.984).opacity(0.5))
@@ -345,15 +330,18 @@ struct DummyTicketRouteDetailsView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16))
 
                 VStack(spacing: 14) {
-                    fareRow(label: "Base Fare (1 Adult)", value: baseFare)
-                    fareRow(label: "GST (18%)", value: gst)
+                    fareRow(label: "Flight Fare (x\(booking.quote?.flightUnits ?? 1))", value: rupees(booking.quote?.flightFare))
+                    if let urgent = booking.quote?.urgentFee, urgent > 0 {
+                        fareRow(label: "Urgent Processing", value: rupees(urgent))
+                    }
+                    fareRow(label: "GST (\(booking.quote.map { "\($0.gstPercent)" } ?? "—")%)", value: rupees(booking.quote?.gst))
 
                     HStack {
                         Text("Total Amount")
                             .font(Font.custom("Inter-Bold", size: 18))
                             .foregroundColor(.white)
                         Spacer()
-                        Text(totalAmount)
+                        Text(rupees(booking.quote?.total))
                             .font(Font.custom("Inter-Bold", size: 22))
                             .foregroundColor(brandRed)
                     }
@@ -420,7 +408,13 @@ struct DummyTicketRouteDetailsView: View {
     // MARK: - Next button
 
     private var nextButton: some View {
-        Button(action: { booking.showPersonalDetails = true }) {
+        Button(action: {
+            if let message = booking.tripProblem() {
+                problem = message
+            } else {
+                booking.showPersonalDetails = true
+            }
+        }) {
             HStack(spacing: 8) {
                 Text("NEXT")
                     .font(Font.custom("PlusJakartaSans-Bold", size: 16))

@@ -193,7 +193,13 @@ struct MainTabView: View {
                     .environmentObject(tabBarState)
                     .environmentObject(userSession)
             case .overview:
-                OverviewView(onBackToHome: { homeDrawerDestination = nil })
+                // Its own navigation stack, so Overview's cards can push screens (e.g. All Payment).
+                NavigationStack {
+                    OverviewView(onBackToHome: { homeDrawerDestination = nil })
+                }
+                .environmentObject(tabBarState)
+                .environmentObject(userSession)
+                .environmentObject(authGate)
             case .videoTutorials:
                 VideoTutorialsView()
             case .faqs:
@@ -219,6 +225,11 @@ struct MainTabView: View {
                 authGate.authFlow = nil
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .itzeazyPaymentSignInRequested)) { _ in
+            homeDrawerDestination = nil
+            // Waits for any drawer screen to close before opening login.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { authGate.chooseLogin() }
+        }
         .onChange(of: userSession.didDeleteAccount) { _, deleted in
             guard deleted else { return }
             selectedTab = .home
@@ -228,6 +239,16 @@ struct MainTabView: View {
         .onAppear {
             tabBarState.goHome = {
                 selectedTab = .home
+                homeDrawerDestination = nil
+            }
+            tabBarState.goOrders = {
+                guard authGate.requireAuth() else { return }
+                selectedTab = .orders
+                homeDrawerDestination = nil
+            }
+            tabBarState.openCreatedOrder = { orderId in
+                tabBarState.orderToOpen = orderId
+                selectedTab = .orders
                 homeDrawerDestination = nil
             }
         }
