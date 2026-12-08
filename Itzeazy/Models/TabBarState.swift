@@ -18,6 +18,9 @@ final class TabBarState: ObservableObject {
     /// screens' "My Bookings" button. Asks for login first, like tapping the My Orders tab does.
     var goOrders: () -> Void = {}
 
+    /// Overview's "My Order" card: the My Orders tab, whose Back returns to Profile (as on Android).
+    var openOrdersFromOverview: () -> Void = {}
+
     /// A newly created order: MainTabView switches to My Orders, which opens it.
     var openCreatedOrder: (String) -> Void = { _ in }
     @Published var orderToOpen: String? = nil

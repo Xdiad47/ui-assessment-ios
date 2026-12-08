@@ -10,6 +10,8 @@ enum Tab {
 struct MainTabView: View {
     @State private var selectedTab: Tab = .home
     @State private var homeNavID = UUID()
+    /// Where Back on the My Orders tab goes: Home, or Profile when opened from Overview.
+    @State private var ordersBackTab: Tab = .home
     @EnvironmentObject private var tabBarState: TabBarState
     @EnvironmentObject private var userSession: UserSessionViewModel
     @StateObject private var authGate = AuthGateController()
@@ -45,7 +47,7 @@ struct MainTabView: View {
                     }
                 case .orders:
                     NavigationStack {
-                        MyOrdersView(onBackToHome: { selectedTab = .home })
+                        MyOrdersView(onBackToHome: { selectedTab = ordersBackTab })
                             .navigationBarTitleDisplayMode(.inline)
                             .navigationBarHidden(true)
                     }
@@ -177,6 +179,9 @@ struct MainTabView: View {
             }
         }
         .environmentObject(authGate)
+        .onChange(of: selectedTab) { _, tab in
+            if tab != .orders { ordersBackTab = .home }
+        }
         .animation(.easeInOut(duration: 0.2), value: authGate.isPopupPresented)
         .fullScreenCover(item: $authGate.authFlow) { destination in
             switch destination {
@@ -243,6 +248,12 @@ struct MainTabView: View {
             }
             tabBarState.goOrders = {
                 guard authGate.requireAuth() else { return }
+                selectedTab = .orders
+                homeDrawerDestination = nil
+            }
+            tabBarState.openOrdersFromOverview = {
+                guard authGate.requireAuth() else { return }
+                ordersBackTab = .profile
                 selectedTab = .orders
                 homeDrawerDestination = nil
             }

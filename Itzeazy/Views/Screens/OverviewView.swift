@@ -5,6 +5,7 @@ struct OverviewView: View {
     @StateObject private var viewModel = OverviewViewModel()
     @StateObject private var webLoginVM = WebLoginViewModel()
     @EnvironmentObject private var userSession: UserSessionViewModel
+    @EnvironmentObject private var tabBarState: TabBarState
     @State private var naturalHeight: CGFloat = 0
     @State private var showPayments = false
     let onBackToHome: (() -> Void)?
@@ -29,7 +30,10 @@ struct OverviewView: View {
                 NavigationLink(
                     destination: CitizenServicesWebView(
                         url: webLoginVM.generatedURL ?? "",
-                        title: webLoginVM.generatedTitle
+                        title: webLoginVM.generatedTitle,
+                        // Same banner + capped pop-up as the Help & Support screen (the only card that lands here).
+                        showGovDisclaimer: true,
+                        disclaimerServiceKey: "help_support"
                     ),
                     isActive: Binding(
                         get: { webLoginVM.generatedURL != nil },
@@ -88,7 +92,7 @@ struct OverviewView: View {
     private func handleTap(on card: OverviewCardItem) {
         switch card.title {
         case "My Order":
-            webLoginVM.generateToken(urlString: "https://itzeazy.in/profile/allorders", title: "My Orders")
+            tabBarState.openOrdersFromOverview()
         case "Payments":
             showPayments = true
         case "Help & Support":
@@ -222,4 +226,6 @@ private struct OverviewFeatureCard: View {
     NavigationView {
         OverviewView(onBackToHome: nil)
     }
+    .environmentObject(TabBarState())
+    .environmentObject(UserSessionViewModel())
 }

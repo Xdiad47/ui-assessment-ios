@@ -236,7 +236,9 @@ struct HomeHeroCardView: View {
                 NavigationLink(
                     destination: CitizenServicesWebView(
                         url: webLoginVM.generatedURL ?? "",
-                        title: "Citizen Services"
+                        title: "Citizen Services",
+                        showGovDisclaimer: true,
+                        disclaimerServiceKey: "citizen_services_generic"
                     ),
                     isActive: Binding(
                         get: { webLoginVM.generatedURL != nil },
